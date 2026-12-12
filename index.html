@@ -2103,13 +2103,15 @@
                     }).catch(() => {});
                 }
 
-                // Не используем fetch/Blob: запрос fetch к Firebase Storage может
-                // блокироваться CORS. Прямая ссылка позволяет браузеру скачать ZIP,
-                // а имя файла берётся из contentDisposition объекта Storage.
+                // Firebase download URL является cross-origin относительно GitHub Pages,
+                // поэтому атрибут link.download браузер может проигнорировать.
+                // Передаём имя прямо как response-content-disposition в URL загрузки.
+                // Это также не зависит от закешированного имени в карточке таблицы.
                 const downloadUrl = await fileRef.getDownloadURL();
+                const downloadLinkUrl = new URL(downloadUrl);
+                downloadLinkUrl.searchParams.set('response-content-disposition', contentDisposition);
                 const link = document.createElement('a');
-                link.href = downloadUrl;
-                link.download = filename;
+                link.href = downloadLinkUrl.toString();
                 link.rel = 'noopener noreferrer';
                 document.body.appendChild(link);
                 link.click();
