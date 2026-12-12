@@ -522,8 +522,9 @@
                     <button class="btn btn-outline btn-small" id="btnFilterAnomalies" onclick="toggleOnlyAnomaliesFilter()" title="Показать записи с пустыми или некорректными значениями">❓ Только аномалии</button>
                     
                     <div style="display:inline-flex; gap:6px;">
-                        <button class="btn btn-danger btn-small" onclick="deleteSelectedRecords()" title="Удалить выбранные галочками строки">Удалить выбранные</button>
-                        <button class="btn btn-danger btn-small" onclick="findExactDuplicatesAndPrompt()" title="Удалить полные копии записей (без учета времени отчета)">🗑 Удалить дубли</button>
+                        <button class="btn btn-danger btn-small" onclick="deleteSelectedRecords()" title="Переместить выбранные строки в корзину">В корзину</button>
+                        <button class="btn btn-outline btn-small" onclick="openTrashModal()" id="btnOpenTrash">Корзина</button>
+                        <button class="btn btn-outline btn-small" onclick="findExactDuplicatesAndPrompt()" title="Найти совпадающие записи для проверки">Проверить совпадения</button>
                     </div>
                 </div>
                 
@@ -588,15 +589,33 @@
 
     <!-- Модальное окно подтверждения удаления точных дубликатов -->
     <div class="modal-overlay" id="exactDuplicatesModal">
-        <div class="modal" style="max-width: 650px;">
+        <div class="modal" style="max-width: 700px;">
             <div class="modal-header">
-                <span>Удаление полных дубликатов</span>
+                <span>Проверка совпадающих записей</span>
                 <button class="modal-close" onclick="closeModal('exactDuplicatesModal')">&times;</button>
             </div>
             <div class="modal-body" id="exactDuplicatesBody"></div>
             <div class="modal-footer">
-                <button class="btn btn-outline" onclick="closeModal('exactDuplicatesModal')">Отмена</button>
-                <button class="btn btn-danger" id="btnConfirmDeleteDuplicates" onclick="executeDeleteDuplicates()">Подтвердить и удалить</button>
+                <button class="btn btn-outline" onclick="closeModal('exactDuplicatesModal')">Закрыть</button>
+                <button class="btn btn-warning" id="btnConfirmDeleteDuplicates" onclick="executeDeleteDuplicates()">Переместить найденные записи в корзину</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal-overlay" id="trashModal">
+        <div class="modal" style="max-width: 850px; max-height: 90vh; overflow-y: auto;">
+            <div class="modal-header">
+                <span>Корзина записей</span>
+                <button class="modal-close" onclick="closeModal('trashModal')">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p style="margin:0 0 12px;color:var(--text-secondary);font-size:.88rem;">
+                    Записи в корзине скрыты из основной таблицы. Привязанные ZIP сохраняются. Архив удаляется только при окончательном удалении записи и только если он не используется другой записью.
+                </p>
+                <div id="trashRecordsList"></div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-outline" onclick="closeModal('trashModal')">Закрыть</button>
             </div>
         </div>
     </div>
@@ -718,15 +737,8 @@
                 <button class="modal-close" onclick="closeFoldersImportModal()">&times;</button>
             </div>
             <div class="modal-body">
-                <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:10px; padding:12px; margin-bottom:12px; color:#1e3a8a; line-height:1.5;">
-                    <b>Заводской номер берётся только из названия папки.</b>
-                    Например: <b>15226091356_2026-10-04</b> — номер <b>15226091356</b>, дата папки <b>04.10.2026</b>.
-                </div>
-                <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:10px; padding:12px; margin-bottom:12px; color:#9a3412; line-height:1.5;">
-                    <b>Важно:</b> содержимое <b>report_info.txt</b> не читается для поиска и сопоставления, потому что в нём могут оставаться ошибки монтажников. Файл будет включён в ZIP без изменений. Для сопоставления используются номер и дата из названия папки и исправленные диспетчером данные таблицы.
-                </div>
-                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px; margin-bottom:14px; color:#334155; line-height:1.5;">
-                    Сначала импортируйте Excel через кнопку «Импорт из Excel». Затем выберите на компьютере родительскую папку, внутри которой находятся папки отчётов. Сначала выполняется только проверка. Запись в базу и загрузка ZIP начнутся только после отдельного нажатия «Начать перенос».
+                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:10px 12px; margin-bottom:14px; color:#334155; line-height:1.45;">
+                    Сначала импортируйте Excel и выберите родительскую папку: сопоставление выполняется по заводскому номеру и дате из названия папки, а ZIP загружается только после нажатия «Начать перенос».
                 </div>
                 <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:12px;">
                     <label class="btn btn-primary" style="display:inline-flex; cursor:pointer;">
@@ -1088,13 +1100,210 @@
         let pendingDuplicatesToDelete = [];
         let lastCheckedCheckbox = null;
 
+        function getActiveRecords() {
+            return dbList.filter(item => !item.deletedAt);
+        }
+
+        function updateTrashButton() {
+            const button = document.getElementById('btnOpenTrash');
+            if (!button) return;
+            const count = dbList.filter(item => Boolean(item.deletedAt)).length;
+            button.textContent = count ? 'Корзина (' + count + ')' : 'Корзина';
+        }
+
+        async function moveRecordsToTrash(ids, reason) {
+            const uniqueIds = Array.from(new Set((ids || []).map(String))).filter(Boolean);
+            if (!uniqueIds.length) return 0;
+            const now = Date.now();
+            const updates = {};
+            uniqueIds.forEach(id => {
+                const record = dbList.find(item => item.id === id);
+                if (!record || record.deletedAt) return;
+                updates[id + '/deletedAt'] = now;
+                updates[id + '/deletedBy'] = auth.currentUser ? auth.currentUser.uid : 'admin';
+                updates[id + '/deleteReason'] = reason || 'Удалено из административной панели';
+                updates[id + '/deletedArchivePath'] = record.storagePath || '';
+            });
+            if (!Object.keys(updates).length) return 0;
+            await dbRef.update(updates);
+            return Object.keys(updates).filter(key => key.endsWith('/deletedAt')).length;
+        }
+
+        async function findArchiveForRecord(record) {
+            const paths = [];
+            if (record.storagePath) {
+                const path = String(record.storagePath).replace(/^\/+/, '');
+                if (!path.startsWith('reports/') || path.split('/').includes('..')) {
+                    throw new Error('В записи указан недопустимый путь к ZIP. Запись и архив сохранены.');
+                }
+                paths.push(path);
+            } else if (record.reportId) {
+                const safeId = String(record.reportId).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
+                paths.push('reports/commerce/' + safeId + '.zip', 'reports/population/' + safeId + '.zip');
+            }
+            for (const path of paths) {
+                const ref = storage.ref().child(path);
+                try {
+                    const metadata = await ref.getMetadata();
+                    return { ref, metadata, path };
+                } catch (error) {
+                    if (error && error.code === 'storage/object-not-found') continue;
+                    throw error;
+                }
+            }
+            return null;
+        }
+
+        function buildArchiveDisplayName(record) {
+            if (!record) return '';
+            const serial = String(record.serial || '').trim().replace(/[^a-zа-яё0-9-]/gi, '_').slice(0, 40);
+            let date = String(record.date || '').split(',')[0].trim();
+            if (!date && record.legacyFolderName) {
+                const match = String(record.legacyFolderName).match(/(\d{1,2}\.\d{1,2}\.\d{4}|\d{4}-\d{1,2}-\d{1,2})/);
+                if (match) date = match[1];
+            }
+            const dateMatch = date.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
+            if (dateMatch) date = dateMatch[1].padStart(2, '0') + '.' + dateMatch[2].padStart(2, '0') + '.' + dateMatch[3];
+            const isoMatch = date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+            if (isoMatch) date = isoMatch[3].padStart(2, '0') + '.' + isoMatch[2].padStart(2, '0') + '.' + isoMatch[1];
+            if (!serial || !date) return '';
+            return serial + '_' + date + '.zip';
+        }
+
+        function buildArchiveContentDisposition(filename) {
+            const safe = String(filename || 'report.zip').split(/[\\/]/).pop();
+            const ascii = safe.replace(/[\r\n]/g, '_').replace(/["\\;]/g, '_').replace(/[^\x20-\x7E]/g, '_') || 'report.zip';
+            const encoded = encodeURIComponent(safe).replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
+            return "attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" + encoded;
+        }
+
+        async function syncArchiveDisplayName(recordId, mergedRecord) {
+            const record = mergedRecord || dbList.find(item => item.id === recordId);
+            if (!record || (!record.storagePath && !record.reportId)) return;
+            const nextName = buildArchiveDisplayName(record);
+            if (!nextName) return;
+            try {
+                await dbRef.child(recordId).update({ archiveName: nextName, archiveRenameStatus: 'pending', archiveRenameError: null });
+                const archive = await findArchiveForRecord(record);
+                if (!archive) {
+                    await dbRef.child(recordId).update({ archiveRenameStatus: 'missing', archiveRenameError: 'ZIP не найден в Storage' });
+                    return;
+                }
+                const customMetadata = Object.assign({}, archive.metadata.customMetadata || {}, { archiveName: nextName });
+                await archive.ref.updateMetadata({
+                    contentDisposition: buildArchiveContentDisposition(nextName),
+                    customMetadata: customMetadata
+                });
+                await dbRef.child(recordId).update({
+                    archiveName: nextName,
+                    archiveRenameStatus: 'synced',
+                    archiveRenamedAt: Date.now(),
+                    archiveRenameError: null
+                });
+            } catch (error) {
+                console.error('STM Admin: archive rename pending:', recordId, error);
+                await dbRef.child(recordId).update({
+                    archiveName: nextName,
+                    archiveRenameStatus: 'pending',
+                    archiveRenameError: String(error && error.message || error)
+                }).catch(() => {});
+            }
+        }
+
+        function isArchiveUsedByAnotherRecord(record, archivePath) {
+            return dbList.some(other => {
+                if (!other || other.id === record.id) return false;
+                if (other.storagePath && String(other.storagePath).replace(/^\/+/, '') === archivePath) return true;
+                return Boolean(record.reportId && other.reportId && String(other.reportId) === String(record.reportId));
+            });
+        }
+
+        function renderTrashModal() {
+            const container = document.getElementById('trashRecordsList');
+            const records = dbList.filter(item => item.deletedAt).sort((a, b) => Number(b.deletedAt) - Number(a.deletedAt));
+            updateTrashButton();
+            if (!records.length) {
+                container.innerHTML = '<div style="padding:24px;text-align:center;color:var(--text-muted);">Корзина пуста.</div>';
+                return;
+            }
+            container.innerHTML = records.map(record => {
+                const archiveLabel = record.archiveName || record.storagePath || (record.reportId ? 'Архив PWA: ' + record.reportId : 'ZIP не привязан');
+                const deletedDate = new Date(Number(record.deletedAt)).toLocaleString('ru-RU');
+                return '<div style="border:1px solid var(--border-color);border-radius:10px;padding:12px;margin-bottom:9px;">' +
+                    '<div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;">' +
+                    '<div style="min-width:220px;flex:1;"><b>' + escapeHTML(record.objectName || 'Без названия') + '</b>' +
+                    '<div style="font-size:.84rem;color:var(--text-secondary);margin-top:4px;">' +
+                    escapeHTML(record.serial || 'Без номера') + ' · ' + escapeHTML(record.date || 'Без даты') + '</div>' +
+                    '<div style="font-size:.8rem;color:var(--text-secondary);margin-top:4px;">Архив: ' + escapeHTML(archiveLabel) + '</div>' +
+                    '<div style="font-size:.76rem;color:var(--text-muted);margin-top:4px;">В корзине с ' + escapeHTML(deletedDate) + '</div></div>' +
+                    '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">' +
+                    '<button class="btn btn-outline btn-small" onclick="editRecord(\'' + escapeHTML(record.id) + '\');closeModal(\'trashModal\')">Открыть</button>' +
+                    (record.storagePath || record.reportId ? '<button class="btn btn-primary btn-small" onclick="downloadReportZip(\'' + escapeHTML(record.id) + '\', event)">Скачать ZIP</button>' : '') +
+                    '<button class="btn btn-success btn-small" onclick="restoreTrashedRecord(\'' + escapeHTML(record.id) + '\')">Восстановить</button>' +
+                    '<button class="btn btn-danger btn-small" onclick="permanentlyDeleteTrashedRecord(\'' + escapeHTML(record.id) + '\')">Удалить окончательно</button>' +
+                    '</div></div></div>';
+            }).join('');
+        }
+
+        function openTrashModal() {
+            if (isInlineEditing) return alert('Сначала завершите групповую правку.');
+            renderTrashModal();
+            openModal('trashModal');
+        }
+
+        async function restoreTrashedRecord(id) {
+            const record = dbList.find(item => item.id === id && item.deletedAt);
+            if (!record) return alert('Запись уже отсутствует в корзине.');
+            if (!confirm('Восстановить запись и вернуть её в основную таблицу?')) return;
+            try {
+                await dbRef.child(id).update({
+                    deletedAt: null, deletedBy: null, deleteReason: null, deletedArchivePath: null,
+                    purgeStatus: null, purgeError: null
+                });
+                renderTrashModal();
+            } catch (error) {
+                alert('Не удалось восстановить запись: ' + (error.message || error));
+            }
+        }
+
+        async function permanentlyDeleteTrashedRecord(id) {
+            const record = dbList.find(item => item.id === id && item.deletedAt);
+            if (!record) return alert('Запись уже отсутствует в корзине.');
+            const archiveLabel = record.archiveName || record.storagePath || record.reportId || 'без ZIP';
+            if (!confirm('Окончательно удалить запись «' + (record.objectName || record.serial || id) +
+                '»? Привязанный архив (' + archiveLabel + ') будет удалён только если не используется другой записью. Действие необратимо.')) return;
+            try {
+                await dbRef.child(id).update({ purgeStatus: 'in-progress', purgeStartedAt: Date.now(), purgeError: null });
+                const archive = await findArchiveForRecord(record);
+                let sharedArchive = false;
+                if (archive) {
+                    const metadataOwner = archive.metadata && archive.metadata.customMetadata && archive.metadata.customMetadata.recordId;
+                    if (metadataOwner && String(metadataOwner) !== String(record.id)) {
+                        throw new Error('ZIP по указанному пути принадлежит другой записи. Удаление остановлено; архив и запись сохранены в корзине.');
+                    }
+                    sharedArchive = isArchiveUsedByAnotherRecord(record, archive.path);
+                    if (!sharedArchive) await archive.ref.delete();
+                }
+                await dbRef.child(id).remove();
+                renderTrashModal();
+                alert('Запись окончательно удалена.' + (sharedArchive
+                    ? ' Общий архив сохранён, поскольку он используется другой записью.' : ''));
+            } catch (error) {
+                await dbRef.child(id).update({ purgeStatus: 'error', purgeError: String(error && error.message || error) }).catch(() => {});
+                alert('Не удалось окончательно удалить запись. Она осталась в корзине. Причина: ' + (error.message || error));
+                renderTrashModal();
+            }
+        }
+
         function areRecordsIdenticalExceptDate(r1, r2) {
             const fieldsToCompare = [
                 'installer', 'objectName', 'city', 'address', 'consumer',
                 'position', 'totalPower', 'passport', 'model', 'serial',
                 'verificationDate', 'newGasDirection', 'simCardNumber',
                 'oldMeterModel', 'oldMeterSerial', 'oldMeterReadings',
-                'controllerSeal', 'uirgLocation', 'ls', 'gps', 'comment'
+                'oldMeterModel2', 'oldMeterSerial2', 'oldMeterReadings2', 'controllerSeal2',
+                'oldMeterModel3', 'oldMeterSerial3', 'oldMeterReadings3', 'controllerSeal3',
+                'controllerSeal', 'uirgLocation', 'ls', 'gps', 'comment', 'legacyId'
             ];
 
             for (let f of fieldsToCompare) {
@@ -1110,24 +1319,25 @@
         }
 
         function findExactDuplicatesAndPrompt() {
-            if (!Array.isArray(dbList) || dbList.length === 0) return alert('База пуста.');
+            const activeRecords = getActiveRecords();
+            if (!activeRecords.length) return alert('Нет активных записей.');
             const duplicates = [];
             const visited = new Set();
             const groups = [];
 
-            for (let i = 0; i < dbList.length; i++) {
-                if (visited.has(dbList[i].id)) continue;
-                const currentGroup = [dbList[i]];
-                for (let j = i + 1; j < dbList.length; j++) {
-                    if (visited.has(dbList[j].id)) continue;
-                    if (areRecordsIdenticalExceptDate(dbList[i], dbList[j])) {
-                        currentGroup.push(dbList[j]);
-                        visited.add(dbList[j].id);
+            for (let i = 0; i < activeRecords.length; i++) {
+                if (visited.has(activeRecords[i].id)) continue;
+                const currentGroup = [activeRecords[i]];
+                for (let j = i + 1; j < activeRecords.length; j++) {
+                    if (visited.has(activeRecords[j].id)) continue;
+                    if (areRecordsIdenticalExceptDate(activeRecords[i], activeRecords[j])) {
+                        currentGroup.push(activeRecords[j]);
+                        visited.add(activeRecords[j].id);
                     }
                 }
                 if (currentGroup.length > 1) {
                     for (let k = 1; k < currentGroup.length; k++) { duplicates.push(currentGroup[k].id); }
-                    groups.push({ original: currentGroup[0], totalCount: currentGroup.length, duplicatesCount: currentGroup.length - 1 });
+                    groups.push({ original: currentGroup[0], candidates: currentGroup.slice(1), totalCount: currentGroup.length, duplicatesCount: currentGroup.length - 1 });
                 }
             }
 
@@ -1137,62 +1347,87 @@
             const body = document.getElementById('exactDuplicatesBody');
             let html = `
                 <p style="margin-bottom: 12px; font-size: 0.95rem; color: var(--text-primary);">
-                    Найдено полных дубликатов: <b style="color: var(--danger-color); font-size: 1.1rem;">${duplicates.length} шт.</b><br>
-                    <span style="font-size:0.85rem; color:var(--text-secondary);">Оригинальные записи будут сохранены, а копии удалены.</span>
+                    Найдено кандидатов: <b style="color: var(--warning-color); font-size: 1.1rem;">${duplicates.length} шт.</b><br>
+                    <span style="font-size:0.85rem; color:var(--text-secondary);">Галочка означает «переместить в корзину». Проверьте адреса, даты и ZIP; в каждой группе оставьте хотя бы одну запись без галочки.</span>
                 </p>
                 <div style="max-height: 340px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: 8px; padding: 8px; background: #f8fafc;">
             `;
 
             groups.forEach((g, idx) => {
-                html += `
-                    <div style="padding: 8px 12px; border-bottom: 1px solid var(--border-color); font-size: 0.85rem; display: flex; justify-content: space-between; align-items: center;">
-                        <div>
-                            <b>${idx + 1}. Серийник: ${escapeHTML(g.original.serial || '-')}</b> (${escapeHTML(g.original.model || '-')})<br>
-                            <span style="color:var(--text-secondary);">${escapeHTML(g.original.objectName || '-')}</span><br>
-                            <span style="font-size:0.75rem; color:var(--accent-cyan);">Монтажник: ${escapeHTML(g.original.installer || '-')}</span>
-                        </div>
-                        <div style="text-align: right; white-space: nowrap;">
-                            <span style="background: #fee2e2; color: #991b1b; padding: 2px 8px; border-radius: 12px; font-weight: 700; font-size: 0.8rem;">Лишних: ${g.duplicatesCount} шт.</span>
-                        </div>
-                    </div>
-                `;
+                html += '<div style="padding:10px 12px;border:1px solid var(--border-color);border-radius:9px;margin:8px 0;">' +
+                    '<div style="font-weight:700;margin-bottom:8px;">Группа ' + (idx + 1) + ' · совпадение данных</div>';
+                const original = g.original;
+                html += '<div style="padding:8px;background:var(--bg-secondary);border-radius:7px;margin-bottom:7px;">' +
+                    '<label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;"><input type="checkbox" class="duplicate-candidate-checkbox" data-duplicate-group="group-' + idx + '" value="' + escapeHTML(original.id) + '" style="margin-top:3px;">' +
+                    '<span style="flex:1;"><b>Запись группы · ' + escapeHTML(original.objectName || 'Без названия') + '</b></span></label>' +
+                    '<div style="font-size:.8rem;color:var(--text-secondary);margin-top:3px;">№ ' + escapeHTML(original.serial || '-') +
+                    ' · SIM ' + escapeHTML(original.simCardNumber || '-') + ' · ' + escapeHTML(original.date || 'Без даты') + '</div>' +
+                    '<div style="font-size:.8rem;color:var(--text-secondary);">' + escapeHTML(original.address || '-') +
+                    ' · ' + escapeHTML(original.installer || '-') + '</div>' +
+                    '<div style="font-size:.78rem;color:var(--text-muted);">ZIP: ' + escapeHTML(original.archiveName || original.storagePath || (original.reportId ? 'Привязан по reportId' : 'не привязан')) + '</div>' +
+                    '<div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">' +
+                    '<button class="btn btn-outline btn-small" onclick="editRecord(\'' + escapeHTML(original.id) + '\');closeModal(\'exactDuplicatesModal\')">Открыть запись</button>' +
+                    (original.storagePath || original.reportId ? '<button class="btn btn-primary btn-small" onclick="downloadReportZip(\'' + escapeHTML(original.id) + '\', event)">Скачать ZIP</button>' : '') +
+                    '</div></div>';
+                g.candidates.forEach(candidate => {
+                    html += '<div style="padding:8px;border:1px solid var(--border-color);border-radius:7px;margin-top:6px;">' +
+                        '<label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;">' +
+                        '<input type="checkbox" class="duplicate-candidate-checkbox" data-duplicate-group="group-' + idx + '" value="' + escapeHTML(candidate.id) + '" checked style="margin-top:3px;">' +
+                        '<span style="flex:1;"><b>Запись группы · ' + escapeHTML(candidate.objectName || 'Без названия') + '</b>' +
+                        '<div style="font-size:.8rem;color:var(--text-secondary);margin-top:3px;">№ ' + escapeHTML(candidate.serial || '-') +
+                        ' · SIM ' + escapeHTML(candidate.simCardNumber || '-') + ' · ' + escapeHTML(candidate.date || 'Без даты') + '</div>' +
+                        '<div style="font-size:.8rem;color:var(--text-secondary);">' + escapeHTML(candidate.address || '-') +
+                        ' · ' + escapeHTML(candidate.installer || '-') + '</div>' +
+                        '<div style="font-size:.78rem;color:var(--text-muted);">ZIP: ' + escapeHTML(candidate.archiveName || candidate.storagePath || (candidate.reportId ? 'Привязан по reportId' : 'не привязан')) + '</div></span></label>' +
+                        '<div style="display:flex;gap:6px;margin:6px 0 0 25px;flex-wrap:wrap;">' +
+                        '<button class="btn btn-outline btn-small" onclick="editRecord(\'' + escapeHTML(candidate.id) + '\');closeModal(\'exactDuplicatesModal\')">Открыть запись</button>' +
+                        (candidate.storagePath || candidate.reportId ? '<button class="btn btn-primary btn-small" onclick="downloadReportZip(\'' + escapeHTML(candidate.id) + '\', event)">Скачать ZIP</button>' : '') +
+                        '</div></div>';
+                });
+                html += '</div>';
             });
             body.innerHTML = html + `</div>`;
             openModal('exactDuplicatesModal');
         }
 
-        function executeDeleteDuplicates() {
-            if (!pendingDuplicatesToDelete || pendingDuplicatesToDelete.length === 0) return closeModal('exactDuplicatesModal');
-            const updates = {};
-            pendingDuplicatesToDelete.forEach(id => { updates[id] = null; });
-            const count = pendingDuplicatesToDelete.length;
+        async function executeDeleteDuplicates() {
+            const candidateInputs = Array.from(document.querySelectorAll('.duplicate-candidate-checkbox'));
+            const selectedIds = candidateInputs.filter(input => input.checked).map(input => input.value);
+            const groupIds = Array.from(new Set(candidateInputs.map(input => input.getAttribute('data-duplicate-group'))));
+            const groupWithoutKeptRecord = groupIds.find(groupId =>
+                !candidateInputs.some(input => input.getAttribute('data-duplicate-group') === groupId && !input.checked)
+            );
+            if (groupWithoutKeptRecord) return alert('В каждой группе нужно оставить хотя бы одну запись без галочки.');
+            if (!selectedIds.length) return alert('Ни одна запись не выбрана для перемещения в корзину.');
             const btn = document.getElementById('btnConfirmDeleteDuplicates');
-            btn.disabled = true; btn.innerText = 'Удаление...';
-
-            dbRef.update(updates).then(() => {
-                btn.disabled = false; btn.innerText = 'Подтвердить и удалить';
+            btn.disabled = true; btn.innerText = 'Перемещение...';
+            try {
+                const count = await moveRecordsToTrash(selectedIds, 'Совпадение найдено проверкой полных данных');
                 closeModal('exactDuplicatesModal');
                 pendingDuplicatesToDelete = [];
-                alert(`Успешно удалено полных дубликатов: ${count} шт.`);
-            }).catch(err => {
-                btn.disabled = false; btn.innerText = 'Подтвердить и удалить';
-                alert('Ошибка при удалении: ' + err.message);
-            });
+                alert('В корзину перемещено записей: ' + count + '. ZIP-архивы сохранены до окончательного удаления.');
+            } catch (err) {
+                alert('Не удалось переместить записи в корзину: ' + err.message);
+            } finally {
+                btn.disabled = false; btn.innerText = 'Переместить найденные записи в корзину';
+            }
         }
 
-        function deleteSelectedRecords() {
+        async function deleteSelectedRecords() {
             const checkboxes = document.querySelectorAll('.row-checkbox:checked');
-            if (checkboxes.length === 0) return alert('Выберите хотя бы одну запись для удаления.');
-            if (!confirm(`Вы действительно хотите безвозвратно удалить выбранные записи (${checkboxes.length} шт.)?`)) return;
-
-            const updates = {};
-            checkboxes.forEach(cb => { updates[cb.value] = null; });
-            dbRef.update(updates).then(() => {
-                alert(`Удалено записей: ${checkboxes.length} шт.`);
+            if (checkboxes.length === 0) return alert('Выберите хотя бы одну запись для перемещения в корзину.');
+            const ids = Array.from(checkboxes).map(cb => cb.value);
+            if (!confirm('Переместить выбранные записи (' + ids.length + ' шт.) в корзину? Привязанные ZIP останутся сохранёнными.')) return;
+            try {
+                const count = await moveRecordsToTrash(ids, 'Групповое удаление из таблицы');
+                alert('В корзину перемещено записей: ' + count + '. Архивы сохранены.');
                 const mainCb = document.getElementById('selectAllCheckbox');
                 if (mainCb) mainCb.checked = false;
                 lastCheckedCheckbox = null;
-            }).catch(err => alert('Ошибка удаления: ' + err.message));
+                updateTrashButton();
+            } catch (err) {
+                alert('Ошибка перемещения в корзину: ' + err.message);
+            }
         }
 
         function handleRowCheckboxClick(event, checkbox) {
@@ -1221,10 +1456,6 @@
             
             let valSerial = (item.serial || '').trim();
             if (valSerial && valSerial !== '-') {
-                if ((serialCounts[valSerial] || 0) > 1) {
-                    errorMessages.push("Дубликат №");
-                    serialError = true;
-                }
                 let mismatchCheck = checkModelSerialMismatch(item, allItems);
                 if (mismatchCheck.error) {
                     errorMessages.push(mismatchCheck.msg.trim());
@@ -1237,10 +1468,6 @@
 
             let valSim = (item.simCardNumber || '').trim();
             if (valSim && valSim !== '-' && valSim.toLowerCase() !== 'нет') {
-                if ((simCounts[valSim] || 0) > 1) {
-                    simError = true;
-                    errorMessages.push(`Дубликат SIM`);
-                }
                 if (!/^89701992\d{10}[a-zA-Z]?$/.test(valSim)) {
                     simError = true;
                     errorMessages.push(`Формат SIM!`);
@@ -1360,9 +1587,10 @@
         function changeRowsLimit(val) { currentRowsLimit = val === 'all' ? 'all' : parseInt(val, 10); renderFullTable(); }
 
         function renderStats() {
+            const activeRecords = getActiveRecords();
             const grid = document.getElementById('statsGrid');
             let serialCounts = {}; let simCounts = {};
-            dbList.forEach(item => {
+            activeRecords.forEach(item => {
                 if (item.serial && item.serial !== '-') serialCounts[item.serial] = (serialCounts[item.serial] || 0) + 1;
                 let sVal = (item.simCardNumber || '').trim();
                 if (sVal && sVal !== '-' && sVal.toLowerCase() !== 'нет') simCounts[sVal] = (simCounts[sVal] || 0) + 1;
@@ -1370,27 +1598,27 @@
             let allItems = getAllItemsFromInventory();
 
             let errorCount = 0; let anomalyCount = 0;
-            dbList.forEach(item => {
+            activeRecords.forEach(item => {
                 let errInfo = evaluateRecordErrors(item, serialCounts, simCounts, allItems);
                 if (errInfo.hasError) errorCount++;
                 if (errInfo.hasAnomaly) anomalyCount++;
             });
 
             const installersCount = {};
-            dbList.forEach(i => { if(i.installer && i.installer.trim() !== '') installersCount[i.installer] = 1; });
+            activeRecords.forEach(i => { if(i.installer && i.installer.trim() !== '') installersCount[i.installer] = 1; });
 
             const now = new Date();
             const todayStr = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}`;
             
             let todayCount = 0;
-            dbList.forEach(item => {
+            activeRecords.forEach(item => {
                 if (!item.date) return;
                 const recordDateStr = item.date.split(',')[0].trim();
                 if (recordDateStr === todayStr) todayCount++;
             });
 
             grid.innerHTML = `
-                <div class="stat-card"><div class="stat-number">${dbList.length}</div><div class="stat-label">Всего установок</div></div>
+                <div class="stat-card"><div class="stat-number">${activeRecords.length}</div><div class="stat-label">Всего установок</div></div>
                 <div class="stat-card" style="cursor: pointer;" onclick="showTodayDetails()" title="Нажмите для просмотра деталей">
                     <div class="stat-number">${todayCount}</div><div class="stat-label" style="font-weight: 600;">Сегодня</div>
                 </div>
@@ -1405,7 +1633,7 @@
             const now = new Date();
             const todayStr = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}`;
             
-            let todayRecords = dbList.filter(item => item.date && item.date.split(',')[0].trim() === todayStr);
+            let todayRecords = getActiveRecords().filter(item => item.date && item.date.split(',')[0].trim() === todayStr);
 
             if (todayRecords.length === 0) {
                 document.getElementById('detailsTitle').innerText = 'Установки сегодня';
@@ -1439,12 +1667,13 @@
         }
 
         function renderSummary() {
+            const activeRecords = getActiveRecords();
             const tbody = document.getElementById('summaryTableBody');
             const filterMonth = document.getElementById('filterMonth').value;
             const filterDate = document.getElementById('filterDate').value;
             let stats = {};
 
-            dbList.forEach(item => {
+            activeRecords.forEach(item => {
                 if (item.date) {
                     let parts = item.date.split(',')[0].trim().split('.');
                     if (parts.length === 3) {
@@ -1478,7 +1707,7 @@
         function showDetails(installerName) {
             const filterMonth = document.getElementById('filterMonth').value;
             const filterDate = document.getElementById('filterDate').value;
-            let records = dbList.filter(item => (item.installer || 'Неизвестно') === installerName);
+            let records = getActiveRecords().filter(item => (item.installer || 'Неизвестно') === installerName);
 
             if (filterMonth || filterDate) {
                 records = records.filter(item => {
@@ -1529,7 +1758,7 @@
             const newName = prompt('Введите новое имя монтажника:', installer);
             if (newName && newName !== installer) {
                 const batchUpdates = {};
-                dbList.forEach(item => {
+                getActiveRecords().forEach(item => {
                     let inst = item.installer || 'Неизвестно';
                     if (inst === installer) batchUpdates[`${item.id}/installer`] = newName;
                 });
@@ -1825,9 +2054,12 @@
                         throw new Error('ZIP ещё не появился в Storage или для этой записи не создавался облачный архив.');
                     }
                 }
-                const storedName = (fileMetadata && fileMetadata.customMetadata && fileMetadata.customMetadata.archiveName) || record.archiveName;
+                const computedName = buildArchiveDisplayName(record);
+                const storedName = record.archiveName || (fileMetadata && fileMetadata.customMetadata && fileMetadata.customMetadata.archiveName);
                 const fallbackName = (record.serial || record.reportId || record.id) + '_' + String(record.date || '').replace(/[^0-9.]/g, '_');
-                let filename = String(storedName || fallbackName || record.id).split(/[\\\\/]/).pop();
+                // Always derive the download name from the current edited record first.
+                // Storage metadata can lag behind if its update was denied or interrupted.
+                let filename = String(computedName || storedName || fallbackName || record.id).split(/[\\\\/]/).pop();
                 filename = filename.replace(/[<>:"|?*\\\\\r\n]/g, '_');
                 if (!/\\.zip$/i.test(filename)) filename += '.zip';
                 const asciiFilename = filename.replace(/[\r\n]/g, '_').replace(/["\\\\;]/g, '_').replace(/[^\x20-\x7E]/g, '_') || 'report.zip';
@@ -1852,8 +2084,14 @@
             dbRef.child(id).update({ passport: isChecked }).catch(e => alert('Ошибка сохранения: ' + e.message));
         }
         function deleteRecord(id, event) {
-            if (event) event.stopPropagation(); 
-            if (confirm('Вы уверены, что хотите удалить эту запись? Действие необратимо.')) dbRef.child(id).remove();
+            if (event) event.stopPropagation();
+            const record = dbList.find(item => item.id === id);
+            if (!record) return alert('Запись не найдена.');
+            if (confirm('Переместить запись в корзину? Привязанный ZIP будет сохранён.')) {
+                moveRecordsToTrash([id], 'Удаление из строки таблицы')
+                    .then(() => updateTrashButton())
+                    .catch(error => alert('Не удалось переместить запись в корзину: ' + error.message));
+            }
         }
 
         function filterTableDebounced() { clearTimeout(searchDebounceTimer); searchDebounceTimer = setTimeout(renderFullTable, 180); }
@@ -1907,13 +2145,14 @@
         }
 
         function renderFullTable() {
+            const activeRecords = getActiveRecords();
             if (isInlineEditing) return; 
             const tbody = document.getElementById('fullTableBody');
             const checkedIds = new Set(Array.from(document.querySelectorAll('.row-checkbox:checked')).map(cb => cb.value));
             const selectAllState = document.getElementById('selectAllCheckbox') ? document.getElementById('selectAllCheckbox').checked : false;
             
             let serialCounts = {}; let simCounts = {};
-            dbList.forEach(item => {
+            activeRecords.forEach(item => {
                 if (item.serial && item.serial !== '-') serialCounts[item.serial] = (serialCounts[item.serial] || 0) + 1;
                 let sVal = (item.simCardNumber || '').trim();
                 if (sVal && sVal !== '-' && sVal.toLowerCase() !== 'нет') simCounts[sVal] = (simCounts[sVal] || 0) + 1;
@@ -1922,7 +2161,7 @@
             let allItems = getAllItemsFromInventory();
             let itemColors = {};
             if (inventoryV2Data) {
-                dbList.forEach(record => {
+                activeRecords.forEach(record => {
                     let queue = findMatchingItemQueue(record, allItems);
                     if (queue && queue.length > 0) itemColors[record.id] = queue[0].itemColor || 'var(--accent-blue)';
                 });
@@ -1931,7 +2170,7 @@
             const searchInput = document.getElementById("searchInput");
             const filterKeyword = searchInput ? searchInput.value.toLowerCase().trim() : '';
 
-            let filteredList = dbList.filter(item => {
+            let filteredList = activeRecords.filter(item => {
                 let errInfo = evaluateRecordErrors(item, serialCounts, simCounts, allItems);
                 if (onlyIssuesFilterActive && !errInfo.hasError) return false;
                 if (onlyAnomaliesFilterActive && !errInfo.hasAnomaly) return false;
@@ -2085,7 +2324,7 @@
                 if (onlyAnomaliesFilterActive || onlyIssuesFilterActive) {
                     limitLabel = 'Сброшен (Фильтр)';
                 }
-                infoBar.innerText = `Найдено: ${totalFound} шт. (На экране: ${displayList.length} | Лимит: ${limitLabel} | Всего: ${dbList.length})`;
+                infoBar.innerText = `Найдено: ${totalFound} шт. (На экране: ${displayList.length} | Лимит: ${limitLabel} | Всего: ${activeRecords.length})`;
             }
         }
 
@@ -2206,16 +2445,29 @@
         function saveInlineEdit() {
             const rows = document.querySelectorAll('tr.editing-row');
             let batchUpdates = {};
+            const archiveRenameJobs = [];
             rows.forEach(tr => {
                 let id = tr.querySelector('.row-checkbox').value;
+                const previous = dbList.find(item => item.id === id) || {};
+                const patch = {};
                 let inputs = tr.querySelectorAll('.inline-edit-input');
-                inputs.forEach(inp => { batchUpdates[`${id}/${inp.getAttribute('data-field')}`] = inp.value.trim(); });
+                inputs.forEach(inp => {
+                    const field = inp.getAttribute('data-field');
+                    const value = inp.value.trim();
+                    batchUpdates[`${id}/${field}`] = value;
+                    patch[field] = value;
+                });
+                if ((previous.serial !== undefined && previous.serial !== patch.serial && patch.serial !== undefined) ||
+                    (previous.date !== undefined && previous.date !== patch.date && patch.date !== undefined)) {
+                    archiveRenameJobs.push({ id, record: Object.assign({}, previous, patch) });
+                }
             });
             if (Object.keys(batchUpdates).length === 0) return cancelInlineEdit();
-            dbRef.update(batchUpdates).then(() => {
+            dbRef.update(batchUpdates).then(async () => {
+                await Promise.all(archiveRenameJobs.map(job => syncArchiveDisplayName(job.id, job.record)));
                 isInlineEditing = false;
                 document.getElementById('btnInlineEdit').style.display = 'inline-block'; document.getElementById('btnInlineSave').style.display = 'none'; document.getElementById('btnInlineCancel').style.display = 'none';
-                renderFullTable(); 
+                renderFullTable();
             }).catch(e => alert('Ошибка: ' + e.message));
         }
 
@@ -2244,7 +2496,14 @@
             data.passport = document.getElementById('e_passport').checked;
             
             if (id) {
-                dbRef.child(id).update(data).then(() => closeModal('editModal')).catch(e => alert(e.message));
+                const previous = dbList.find(item => item.id === id) || {};
+                const merged = Object.assign({}, previous, data);
+                dbRef.child(id).update(data).then(async () => {
+                    if (previous.serial !== merged.serial || previous.date !== merged.date) {
+                        await syncArchiveDisplayName(id, merged);
+                    }
+                    closeModal('editModal');
+                }).catch(e => alert(e.message));
             } else {
                 data.timestamp = Date.now();
                 dbRef.push(data).then(() => closeModal('editModal')).catch(e => alert(e.message));
@@ -2263,8 +2522,10 @@
 
         function deleteRecordFromEditModal() {
             const id = document.getElementById('e_recordId').value;
-            if (id && confirm('Удалить эту запись?')) {
-                dbRef.child(id).remove().then(() => closeModal('editModal')).catch(e => alert(e.message));
+            if (id && confirm('Переместить эту запись в корзину? Привязанный ZIP будет сохранён.')) {
+                moveRecordsToTrash([id], 'Удаление из окна редактирования')
+                    .then(() => closeModal('editModal'))
+                    .catch(e => alert('Не удалось переместить запись: ' + e.message));
             }
         }
 
@@ -2320,13 +2581,22 @@
             
             const blocks = splitIntoRecords(text);
             const extracted = blocks.map(extractRecord).filter(Boolean);
-            const reportKey = rec => [String(rec.serial || '').replace(/\s+/g, ''), String(rec.date || '').trim()].join('|');
-            const existingReports = new Set(dbList.map(reportKey));
+            const textImportIdentityFields = [
+                'installer', 'objectName', 'city', 'address', 'consumer', 'position', 'totalPower',
+                'passport', 'model', 'serial', 'verificationDate', 'newGasDirection', 'simCardNumber',
+                'oldMeterModel', 'oldMeterSerial', 'oldMeterReadings', 'controllerSeal',
+                'uirgLocation', 'ls', 'gps', 'comment', 'date'
+            ];
+            const reportKey = rec => JSON.stringify(textImportIdentityFields.map(field => [
+                field,
+                field === 'passport' ? (rec[field] ? '1' : '0') : String(rec[field] == null ? '' : rec[field]).trim()
+            ]));
+            const existingReports = new Set(getActiveRecords().map(reportKey));
             let imported = 0;
             const unique = extracted.filter(rec => {
                 const key = reportKey(rec);
-                if (rec.serial && existingReports.has(key)) return false;
-                if (rec.serial) existingReports.add(key);
+                if (existingReports.has(key)) return false;
+                existingReports.add(key);
                 return true;
             });
 
@@ -2359,14 +2629,17 @@
             status.style.color = 'var(--text-primary)';
             const reader = new FileReader();
             reader.onload = async function(evt) {
-                let written = 0, added = 0, updated = 0, missingId = 0, duplicateInFile = 0, duplicateInDb = 0;
+                let written = 0, added = 0, updated = 0, missingId = 0, duplicateInFile = 0, duplicateInDb = 0, unknownStmId = 0, identifierConflict = 0, trashedRows = 0;
                 try {
                     const workbook = XLSX.read(evt.target.result, { type: 'array' });
                     const sheetName = workbook.SheetNames[0];
                     if (!sheetName) throw new Error('В Excel не найден лист с данными.');
                     const rows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: '', raw: false });
                     if (!rows.length) throw new Error('В Excel нет строк с данными.');
-                    if (!Object.prototype.hasOwnProperty.call(rows[0], 'ID_Системы')) throw new Error('Не найден обязательный столбец ID_Системы. База не изменена.');
+                    if (!Object.prototype.hasOwnProperty.call(rows[0], 'ID_Системы') &&
+                        !Object.prototype.hasOwnProperty.call(rows[0], 'STM_ID')) {
+                        throw new Error('Не найдены столбцы STM_ID или ID_Системы. База не изменена.');
+                    }
                     const excelMap = {
                         'Монтажник':'installer','Объект':'objectName','Город/район':'city','Город':'city','Адрес':'address',
                         'Потребитель':'consumer','Должность':'position','Мощн.':'totalPower','Модель':'model','№':'serial',
@@ -2375,24 +2648,51 @@
                         'ЛС':'ls','GPRS':'gps','Комментарий':'comment'
                     };
                     const snapshot = await dbRef.once('value');
-                    const existing = new Map();
-                    const duplicateIds = new Set();
+                    const byStmId = new Map();
+                    const byLegacyId = new Map();
+                    const duplicateLegacyIds = new Set();
                     snapshot.forEach(child => {
                         const value = child.val() || {};
-                        const id = String(value.legacyId || '').trim();
-                        if (!id) return;
-                        if (existing.has(id)) duplicateIds.add(id); else existing.set(id, child.key);
+                        byStmId.set(String(child.key), { id: child.key, value });
+                        const legacyId = String(value.legacyId || '').trim();
+                        if (!legacyId) return;
+                        if (byLegacyId.has(legacyId)) duplicateLegacyIds.add(legacyId);
+                        else byLegacyId.set(legacyId, { id: child.key, value });
                     });
-                    const seen = new Set();
+                    const seenRows = new Set();
+                    const seenTargetIds = new Set();
                     const operations = [];
                     rows.forEach(row => {
+                        let stmId = String(row['STM_ID'] == null ? '' : row['STM_ID']).trim();
                         let legacyId = String(row['ID_Системы'] == null ? '' : row['ID_Системы']).trim();
                         if (/^\d+\.0$/.test(legacyId)) legacyId = legacyId.slice(0, -2);
-                        if (!legacyId) { missingId++; return; }
-                        if (seen.has(legacyId)) { duplicateInFile++; return; }
-                        seen.add(legacyId);
-                        if (duplicateIds.has(legacyId)) { duplicateInDb++; return; }
-                        const data = { legacyId: legacyId, migrationSource: 'legacy-excel' };
+                        const rowKey = stmId ? 'stm:' + stmId : (legacyId ? 'legacy:' + legacyId : '');
+                        if (!rowKey) { missingId++; return; }
+                        if (seenRows.has(rowKey)) { duplicateInFile++; return; }
+                        seenRows.add(rowKey);
+
+                        let match = null;
+                        if (stmId) {
+                            match = byStmId.get(stmId) || null;
+                            if (!match) { unknownStmId++; return; }
+                            const storedLegacyId = String(match.value.legacyId || '').trim();
+                            if (legacyId && storedLegacyId && legacyId !== storedLegacyId) {
+                                identifierConflict++;
+                                return;
+                            }
+                        } else {
+                            if (duplicateLegacyIds.has(legacyId)) { duplicateInDb++; return; }
+                            match = byLegacyId.get(legacyId) || null;
+                        }
+
+                        if (match && match.value.deletedAt) { trashedRows++; return; }
+                        if (match && seenTargetIds.has(match.id)) { duplicateInFile++; return; }
+                        if (match) seenTargetIds.add(match.id);
+                        if (!match && stmId) { unknownStmId++; return; }
+                        if (!match && !legacyId) { missingId++; return; }
+
+                        const data = { migrationSource: 'legacy-excel' };
+                        if (legacyId) data.legacyId = legacyId;
                         if (Object.prototype.hasOwnProperty.call(row, 'Паспорт')) {
                             const v = String(row['Паспорт']).toLowerCase().trim();
                             data.passport = (v === 'да' || v === '1' || v === 'true' || v === '+');
@@ -2409,18 +2709,22 @@
                             if (date === '-') date = ''; if (time === '-') time = '';
                             data.date = date ? (time ? date + ', ' + time : date) : '';
                         }
-                        const existingId = existing.get(legacyId);
-                        if (existingId) { operations.push({ type:'update', id:existingId, data:data }); updated++; }
-                        else {
+                        if (match) {
+                            operations.push({ type:'update', id:match.id, data:data, previous:match.value });
+                            updated++;
+                        } else {
                             const newId = dbRef.push().key;
                             data.timestamp = Date.now();
                             operations.push({ type:'create', id:newId, data:data });
-                            existing.set(legacyId, newId);
+                            byStmId.set(newId, { id:newId, value:data });
+                            byLegacyId.set(legacyId, { id:newId, value:data });
                             added++;
                         }
                     });
                     if (!operations.length) {
-                        status.textContent = 'Нет записей для импорта. Без ID: ' + missingId + ', повторов в Excel: ' + duplicateInFile + ', неоднозначных ID в базе: ' + duplicateInDb + '.';
+                        status.textContent = 'Нет записей для импорта. Без ID: ' + missingId + ', повторов в Excel: ' + duplicateInFile +
+                            ', неоднозначных ID в базе: ' + duplicateInDb + ', неизвестных STM_ID: ' + unknownStmId +
+                            ', конфликтов идентификаторов: ' + identifierConflict + ', записей в корзине: ' + trashedRows + '.';
                         status.style.color = 'var(--warning-color)';
                         return;
                     }
@@ -2433,14 +2737,24 @@
                             else Object.keys(op.data).forEach(field => { updates[op.id + '/' + field] = op.data[field]; });
                         });
                         await dbRef.update(updates);
+                        await Promise.all(batch.filter(op => op.type === 'update' && op.previous &&
+                            ((Object.prototype.hasOwnProperty.call(op.data, 'serial') && op.previous.serial !== op.data.serial) ||
+                             (Object.prototype.hasOwnProperty.call(op.data, 'date') && op.previous.date !== op.data.date)))
+                            .map(op => syncArchiveDisplayName(op.id, Object.assign({}, op.previous, op.data))));
                         written += batch.length;
-                        status.textContent = 'Импорт Excel: обработано ' + written + ' из ' + operations.length + '. Добавлено: ' + added + ', обновлено по ID_Системы: ' + updated + '.';
+                        status.textContent = 'Импорт Excel: обработано ' + written + ' из ' + operations.length +
+                            '. Добавлено: ' + added + ', обновлено: ' + updated + '.';
                     }
-                    status.textContent = 'Импорт завершён. Добавлено: ' + added + ', обновлено: ' + updated + ', без ID: ' + missingId + ', повторов в Excel: ' + duplicateInFile + ', неоднозначных ID в базе: ' + duplicateInDb + '.';
-                    status.style.color = (missingId || duplicateInFile || duplicateInDb) ? 'var(--warning-color)' : 'var(--success-color)';
+                    status.textContent = 'Импорт завершён. Добавлено: ' + added + ', обновлено: ' + updated +
+                        ', без ID: ' + missingId + ', повторов в Excel: ' + duplicateInFile +
+                        ', неоднозначных ID в базе: ' + duplicateInDb + ', неизвестных STM_ID: ' + unknownStmId +
+                        ', конфликтов идентификаторов: ' + identifierConflict + ', записей в корзине: ' + trashedRows + '.';
+                    status.style.color = (missingId || duplicateInFile || duplicateInDb || unknownStmId || identifierConflict || trashedRows)
+                        ? 'var(--warning-color)' : 'var(--success-color)';
                 } catch (error) {
                     console.error('STM Admin: safe Excel import failed:', error);
-                    status.textContent = 'Импорт остановлен после ' + written + ' записей. Повторный запуск безопасен: поиск идёт по ID_Системы. Ошибка: ' + (error && error.message ? error.message : 'неизвестная ошибка');
+                    status.textContent = 'Импорт остановлен после ' + written + ' записей. Повторный запуск безопасен: поиск выполняется по STM_ID или ID_Системы. Ошибка: ' +
+                        (error && error.message ? error.message : 'неизвестная ошибка');
                     status.style.color = 'var(--danger-color)';
                 } finally { e.target.value = ''; }
             };
@@ -2448,16 +2762,17 @@
             reader.readAsArrayBuffer(file);
         }
         function exportToExcel() {
-            if (dbList.length === 0) return alert("Нет данных");
-            const headers = ['ID_Системы', 'Монтажник', 'Объект', 'Город/район', 'Адрес', 'Потребитель', 'Должность', 'Мощн.', 'Паспорт', 'Модель', '№', 'Дата поверки', 'Направл.', 'SIM', 'Ст. модель', 'Ст. №', 'Ст. показ.', 'Пломба', 'Расположение', 'ЛС', 'GPRS', 'Комментарий', 'Дата', 'Время'];
+            const exportRecords = dbList.filter(item => !item.deletedAt);
+            if (exportRecords.length === 0) return alert("Нет активных данных");
+            const headers = ['STM_ID', 'ID_Системы', 'Монтажник', 'Объект', 'Город/район', 'Адрес', 'Потребитель', 'Должность', 'Мощн.', 'Паспорт', 'Модель', '№', 'Дата поверки', 'Направл.', 'SIM', 'Ст. модель', 'Ст. №', 'Ст. показ.', 'Пломба', 'Расположение', 'ЛС', 'GPRS', 'Комментарий', 'Дата', 'Время'];
             let data = [headers];
             
-            dbList.forEach(item => {
+            exportRecords.forEach(item => {
                 let datePart = ''; let timePart = '';
                 if (item.date) { let parts = item.date.split(','); datePart = parts[0] ? parts[0].trim() : ''; timePart = parts[1] ? parts[1].trim() : ''; }
                 
                 data.push([
-                    item.legacyId || '', item.installer || '', item.objectName || '', item.city || '', item.address || '', item.consumer || '', item.position || '',
+                    item.id || '', item.legacyId || '', item.installer || '', item.objectName || '', item.city || '', item.address || '', item.consumer || '', item.position || '',
                     item.totalPower || '', item.passport ? 'Да' : 'Нет', item.model || '', item.serial || '', item.verificationDate || '', item.newGasDirection || '',
                     item.simCardNumber || '', item.oldMeterModel || '', item.oldMeterSerial || '', item.oldMeterReadings || '', item.controllerSeal || '', item.uirgLocation || '',
                     item.ls || '', item.gps || '', item.comment || '', datePart, timePart
@@ -2590,7 +2905,7 @@
             await auth.signOut().catch(error => alert('Ошибка выхода: ' + error.message));
         });
 
-        function renderAll() { renderStats(); renderSummary(); renderFullTable(); renderInventory(); }
+        function renderAll() { updateTrashButton(); renderStats(); renderSummary(); renderFullTable(); renderInventory(); }
 
         document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => {
             if(isInlineEditing) return alert('Завершите групповую правку!');

@@ -129,6 +129,7 @@
             dbList.forEach(record => {
                 const legacyId = String(record.legacyId || '').trim();
                 if (legacyId) legacyIdCounts.set(legacyId, (legacyIdCounts.get(legacyId) || 0) + 1);
+                if (record.deletedAt) return;
                 const serial = normalizeSerial(record.serial);
                 if (!serial) return;
                 if (!recordsBySerial.has(serial)) recordsBySerial.set(serial, []);
