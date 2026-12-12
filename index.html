@@ -1344,36 +1344,55 @@
             const body = document.getElementById('exactDuplicatesBody');
             let html = `
                 <p style="margin-bottom: 12px; font-size: 0.95rem; color: var(--text-primary);">
-                    Найдено совпадающих записей для проверки: <b style="color: var(--warning-color); font-size: 1.1rem;">${duplicates.length} шт.</b><br>
-                    <span style="font-size:0.85rem; color:var(--text-secondary);">Автоматического удаления нет. При подтверждении кандидаты переместятся в корзину, а ZIP останутся сохранёнными.</span>
+                    Найдено кандидатов: <b style="color: var(--warning-color); font-size: 1.1rem;">${duplicates.length} шт.</b><br>
+                    <span style="font-size:0.85rem; color:var(--text-secondary);">Сравните адреса, даты и ZIP. Снимите галочки с записей, которые нужно оставить. Выбранные кандидаты попадут в корзину, архивы сохранятся.</span>
                 </p>
                 <div style="max-height: 340px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: 8px; padding: 8px; background: #f8fafc;">
             `;
 
             groups.forEach((g, idx) => {
-                html += `
-                    <div style="padding: 8px 12px; border-bottom: 1px solid var(--border-color); font-size: 0.85rem; display: flex; justify-content: space-between; align-items: center;">
-                        <div>
-                            <b>${idx + 1}. Серийник: ${escapeHTML(g.original.serial || '-')}</b> (${escapeHTML(g.original.model || '-')})<br>
-                            <span style="color:var(--text-secondary);">${escapeHTML(g.original.objectName || '-')}</span><br>
-                            <span style="font-size:0.75rem; color:var(--accent-cyan);">Монтажник: ${escapeHTML(g.original.installer || '-')}</span>
-                        </div>
-                        <div style="text-align: right; white-space: nowrap;">
-                            <span style="background: #fee2e2; color: #991b1b; padding: 2px 8px; border-radius: 12px; font-weight: 700; font-size: 0.8rem;">Лишних: ${g.duplicatesCount} шт.</span>
-                        </div>
-                    </div>
-                `;
+                html += '<div style="padding:10px 12px;border:1px solid var(--border-color);border-radius:9px;margin:8px 0;">' +
+                    '<div style="font-weight:700;margin-bottom:8px;">Группа ' + (idx + 1) + ' · совпадение данных</div>';
+                const original = g.original;
+                html += '<div style="padding:8px;background:var(--bg-secondary);border-radius:7px;margin-bottom:7px;">' +
+                    '<b>Сохранить · ' + escapeHTML(original.objectName || 'Без названия') + '</b>' +
+                    '<div style="font-size:.8rem;color:var(--text-secondary);margin-top:3px;">№ ' + escapeHTML(original.serial || '-') +
+                    ' · SIM ' + escapeHTML(original.simCardNumber || '-') + ' · ' + escapeHTML(original.date || 'Без даты') + '</div>' +
+                    '<div style="font-size:.8rem;color:var(--text-secondary);">' + escapeHTML(original.address || '-') +
+                    ' · ' + escapeHTML(original.installer || '-') + '</div>' +
+                    '<div style="font-size:.78rem;color:var(--text-muted);">ZIP: ' + escapeHTML(original.archiveName || original.storagePath || (original.reportId ? 'Привязан по reportId' : 'не привязан')) + '</div>' +
+                    '<div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap;">' +
+                    '<button class="btn btn-outline btn-small" onclick="editRecord(\'' + escapeHTML(original.id) + '\');closeModal(\'exactDuplicatesModal\')">Открыть запись</button>' +
+                    (original.storagePath || original.reportId ? '<button class="btn btn-primary btn-small" onclick="downloadReportZip(\'' + escapeHTML(original.id) + '\', event)">Скачать ZIP</button>' : '') +
+                    '</div></div>';
+                g.candidates.forEach(candidate => {
+                    html += '<div style="padding:8px;border:1px solid var(--border-color);border-radius:7px;margin-top:6px;">' +
+                        '<label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;">' +
+                        '<input type="checkbox" class="duplicate-candidate-checkbox" value="' + escapeHTML(candidate.id) + '" checked style="margin-top:3px;">' +
+                        '<span style="flex:1;"><b>Кандидат в корзину · ' + escapeHTML(candidate.objectName || 'Без названия') + '</b>' +
+                        '<div style="font-size:.8rem;color:var(--text-secondary);margin-top:3px;">№ ' + escapeHTML(candidate.serial || '-') +
+                        ' · SIM ' + escapeHTML(candidate.simCardNumber || '-') + ' · ' + escapeHTML(candidate.date || 'Без даты') + '</div>' +
+                        '<div style="font-size:.8rem;color:var(--text-secondary);">' + escapeHTML(candidate.address || '-') +
+                        ' · ' + escapeHTML(candidate.installer || '-') + '</div>' +
+                        '<div style="font-size:.78rem;color:var(--text-muted);">ZIP: ' + escapeHTML(candidate.archiveName || candidate.storagePath || (candidate.reportId ? 'Привязан по reportId' : 'не привязан')) + '</div></span></label>' +
+                        '<div style="display:flex;gap:6px;margin:6px 0 0 25px;flex-wrap:wrap;">' +
+                        '<button class="btn btn-outline btn-small" onclick="editRecord(\'' + escapeHTML(candidate.id) + '\');closeModal(\'exactDuplicatesModal\')">Открыть запись</button>' +
+                        (candidate.storagePath || candidate.reportId ? '<button class="btn btn-primary btn-small" onclick="downloadReportZip(\'' + escapeHTML(candidate.id) + '\', event)">Скачать ZIP</button>' : '') +
+                        '</div></div>';
+                });
+                html += '</div>';
             });
             body.innerHTML = html + `</div>`;
             openModal('exactDuplicatesModal');
         }
 
         async function executeDeleteDuplicates() {
-            if (!pendingDuplicatesToDelete || pendingDuplicatesToDelete.length === 0) return closeModal('exactDuplicatesModal');
+            const selectedIds = Array.from(document.querySelectorAll('.duplicate-candidate-checkbox:checked')).map(input => input.value);
+            if (!selectedIds.length) return alert('Снимите галочки только с тех кандидатов, которые действительно нужно отправить в корзину. Сейчас ничего не выбрано.');
             const btn = document.getElementById('btnConfirmDeleteDuplicates');
             btn.disabled = true; btn.innerText = 'Перемещение...';
             try {
-                const count = await moveRecordsToTrash(pendingDuplicatesToDelete, 'Совпадение найдено проверкой полных данных');
+                const count = await moveRecordsToTrash(selectedIds, 'Совпадение найдено проверкой полных данных');
                 closeModal('exactDuplicatesModal');
                 pendingDuplicatesToDelete = [];
                 alert('В корзину перемещено записей: ' + count + '. ZIP-архивы сохранены до окончательного удаления.');
