@@ -2578,9 +2578,16 @@
             
             const blocks = splitIntoRecords(text);
             const extracted = blocks.map(extractRecord).filter(Boolean);
-            const reportKey = rec => JSON.stringify(Object.keys(rec).sort().map(field =>
-                [field, String(rec[field] == null ? '' : rec[field]).trim()]
-            ));
+            const textImportIdentityFields = [
+                'installer', 'objectName', 'city', 'address', 'consumer', 'position', 'totalPower',
+                'passport', 'model', 'serial', 'verificationDate', 'newGasDirection', 'simCardNumber',
+                'oldMeterModel', 'oldMeterSerial', 'oldMeterReadings', 'controllerSeal',
+                'uirgLocation', 'ls', 'gps', 'comment', 'date'
+            ];
+            const reportKey = rec => JSON.stringify(textImportIdentityFields.map(field => [
+                field,
+                field === 'passport' ? (rec[field] ? '1' : '0') : String(rec[field] == null ? '' : rec[field]).trim()
+            ]));
             const existingReports = new Set(getActiveRecords().map(reportKey));
             let imported = 0;
             const unique = extracted.filter(rec => {
