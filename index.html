@@ -2054,9 +2054,12 @@
                         throw new Error('ZIP ещё не появился в Storage или для этой записи не создавался облачный архив.');
                     }
                 }
+                const computedName = buildArchiveDisplayName(record);
                 const storedName = record.archiveName || (fileMetadata && fileMetadata.customMetadata && fileMetadata.customMetadata.archiveName);
                 const fallbackName = (record.serial || record.reportId || record.id) + '_' + String(record.date || '').replace(/[^0-9.]/g, '_');
-                let filename = String(storedName || fallbackName || record.id).split(/[\\\\/]/).pop();
+                // Always derive the download name from the current edited record first.
+                // Storage metadata can lag behind if its update was denied or interrupted.
+                let filename = String(computedName || storedName || fallbackName || record.id).split(/[\\\\/]/).pop();
                 filename = filename.replace(/[<>:"|?*\\\\\r\n]/g, '_');
                 if (!/\\.zip$/i.test(filename)) filename += '.zip';
                 const asciiFilename = filename.replace(/[\r\n]/g, '_').replace(/["\\\\;]/g, '_').replace(/[^\x20-\x7E]/g, '_') || 'report.zip';
