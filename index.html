@@ -2457,7 +2457,7 @@
                 if (item.date) { let parts = item.date.split(','); datePart = parts[0] ? parts[0].trim() : ''; timePart = parts[1] ? parts[1].trim() : ''; }
                 
                 data.push([
-                    item.id, item.installer || '', item.objectName || '', item.city || '', item.address || '', item.consumer || '', item.position || '',
+                    item.legacyId || '', item.installer || '', item.objectName || '', item.city || '', item.address || '', item.consumer || '', item.position || '',
                     item.totalPower || '', item.passport ? 'Да' : 'Нет', item.model || '', item.serial || '', item.verificationDate || '', item.newGasDirection || '',
                     item.simCardNumber || '', item.oldMeterModel || '', item.oldMeterSerial || '', item.oldMeterReadings || '', item.controllerSeal || '', item.uirgLocation || '',
                     item.ls || '', item.gps || '', item.comment || '', datePart, timePart
