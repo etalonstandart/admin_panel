@@ -632,6 +632,10 @@
                         <input type="text" id="i_displayName">
                     </div>
                     <div class="form-group">
+                        <label>Префикс названия объекта (например: частный дом)</label>
+                        <input type="text" id="i_searchObjectPrefix" placeholder="Необязательно; поиск по началу названия объекта">
+                    </div>
+                    <div class="form-group">
                         <label>Префикс поиска №1 (например: 56225)</label>
                         <input type="text" id="i_searchSerial" placeholder="Первые цифры номера">
                     </div>
@@ -774,7 +778,7 @@
                                         <div class="input-with-select">
                                             <input type="text" id="e_uirgLocation">
                                             <select onchange="document.getElementById('e_uirgLocation').value = this.value; this.selectedIndex = 0;">
-                                                <option value="" disabled selected>▼</option>
+                                                <option value="" disabled selected></option>
                                                 <option value="Улица">Улица</option>
                                                 <option value="Котельная">Котельная</option>
                                                 <option value="Под навесом">Под навесом</option>
@@ -791,7 +795,7 @@
                                         <div class="input-with-select">
                                             <input type="text" id="e_oldMeterModel">
                                             <select onchange="document.getElementById('e_oldMeterModel').value = this.value; this.selectedIndex = 0;">
-                                                <option value="" disabled selected>▼</option>
+                                                <option value="" disabled selected></option>
                                                 <option value="СГМН-1 G6">СГМН-1 G6</option>
                                                 <option value="СГМН-1М1-G6">СГМН-1М1-G6</option>
                                                 <option value="СГМН-МТ1-G6">СГМН-МТ1-G6</option>
@@ -838,7 +842,7 @@
                                         <div class="input-with-select">
                                             <input type="text" id="e_model">
                                             <select onchange="document.getElementById('e_model').value = this.value; this.selectedIndex = 0;">
-                                                <option value="" disabled selected>▼</option>
+                                                <option value="" disabled selected></option>
                                                 <option value="СМТ-Смарт G4">СМТ-Смарт G4</option>
                                                 <option value="СМТ-Смарт G6">СМТ-Смарт G6</option>
                                                 <option value="СМТ-Смарт G10">СМТ-Смарт G10</option>
@@ -861,7 +865,7 @@
                                         <div class="input-with-select">
                                             <input type="text" id="e_newGasDirection">
                                             <select onchange="document.getElementById('e_newGasDirection').value = this.value; this.selectedIndex = 0;">
-                                                <option value="" disabled selected>▼</option>
+                                                <option value="" disabled selected></option>
                                                 <option value="сверху-вниз">сверху-вниз</option>
                                                 <option value="снизу-вверх">снизу-вверх</option>
                                                 <option value="справа-налево">справа-налево</option>
@@ -970,6 +974,7 @@
                             itemId: iId,
                             batchName: bData.name,
                             displayName: iData.displayName,
+                            searchObjectPrefix: iData.searchObjectPrefix || '',
                             searchSerial: iData.searchSerial !== undefined ? iData.searchSerial : (iData.sizeKey || ''),
                             searchSerial2: iData.searchSerial2 || '',
                             searchSerial3: iData.searchSerial3 || '',
@@ -985,20 +990,15 @@
 
         function findMatchingItemQueue(record, allItems) {
             if (!record.serial || record.serial === '-') return null;
-            let rSerial = String(record.serial).replace(/\D/g, '');
-            
+            const rSerial = String(record.serial).replace(/\D/g, '');
+            const objectName = String(record.objectName || '').trim().toLocaleLowerCase('ru-RU');
             let bestMatch = null;
             let maxLen = 0;
-
             allItems.forEach(item => {
-                let serialPrefixes = [
-                    item.searchSerial,
-                    item.searchSerial2,
-                    item.searchSerial3,
-                    item.searchSerial4,
-                    item.searchSerial5
-                ].map(prefix => String(prefix || '').replace(/[^A-Za-z0-9]/g, ''));
-
+                const objectPrefix = String(item.searchObjectPrefix || '').trim().toLocaleLowerCase('ru-RU');
+                if (objectPrefix && (!objectName || !objectName.startsWith(objectPrefix))) return;
+                const serialPrefixes = [item.searchSerial,item.searchSerial2,item.searchSerial3,item.searchSerial4,item.searchSerial5]
+                    .map(prefix => String(prefix || '').replace(/[^A-Za-z0-9]/g, ''));
                 serialPrefixes.forEach(prefix => {
                     if (prefix && rSerial.startsWith(prefix) && prefix.length > maxLen) {
                         maxLen = prefix.length;
@@ -1006,7 +1006,6 @@
                     }
                 });
             });
-
             return bestMatch ? [bestMatch] : null;
         }
 
@@ -1605,6 +1604,7 @@
             document.getElementById('addItemTitle').innerText = 'Добавить позицию';
             document.getElementById('i_itemId').value = '';
             document.getElementById('i_displayName').value = '';
+            document.getElementById('i_searchObjectPrefix').value = '';
             document.getElementById('i_searchSerial').value = '';
             document.getElementById('i_searchSerial2').value = '';
             document.getElementById('i_searchSerial3').value = '';
@@ -1623,6 +1623,7 @@
 
             document.getElementById('i_itemId').value = itemId;
             document.getElementById('i_displayName').value = itemData.displayName || '';
+            document.getElementById('i_searchObjectPrefix').value = itemData.searchObjectPrefix || '';
             document.getElementById('i_searchSerial').value = itemData.searchSerial !== undefined ? itemData.searchSerial : (itemData.sizeKey || '');
             document.getElementById('i_searchSerial2').value = itemData.searchSerial2 || '';
             document.getElementById('i_searchSerial3').value = itemData.searchSerial3 || '';
@@ -1641,6 +1642,7 @@
             
             let data = {
                 displayName: document.getElementById('i_displayName').value.trim(),
+                searchObjectPrefix: document.getElementById('i_searchObjectPrefix').value.trim(),
                 searchSerial: document.getElementById('i_searchSerial').value.trim(),
                 searchSerial2: document.getElementById('i_searchSerial2').value.trim(),
                 searchSerial3: document.getElementById('i_searchSerial3').value.trim(),
@@ -1879,16 +1881,16 @@
             
             if (field === 'model') {
                 let optionsHtml = NEW_METER_MODELS.map(m => `<option value="${m}">${m}</option>`).join('');
-                return `<div class="inline-input-group"><input type="text" class="inline-edit-input" data-field="model" value="${escapedVal}" onkeydown="handleInlineEditKeydown(event)"><select onchange="this.previousElementSibling.value = this.value; this.selectedIndex = 0;"><option value="" disabled selected>▼</option>${optionsHtml}</select></div>`;
+                return `<div class="inline-input-group"><input type="text" class="inline-edit-input" data-field="model" value="${escapedVal}" onkeydown="handleInlineEditKeydown(event)"><select onchange="this.previousElementSibling.value = this.value; this.selectedIndex = 0;"><option value="" disabled selected></option>${optionsHtml}</select></div>`;
             } else if (field === 'oldMeterModel') {
                 let optionsHtml = OLD_METER_MODELS.map(m => `<option value="${m}">${m}</option>`).join('');
-                return `<div class="inline-input-group"><input type="text" class="inline-edit-input" data-field="oldMeterModel" value="${escapedVal}" onkeydown="handleInlineEditKeydown(event)"><select onchange="this.previousElementSibling.value = this.value; this.selectedIndex = 0;"><option value="" disabled selected>▼</option>${optionsHtml}</select></div>`;
+                return `<div class="inline-input-group"><input type="text" class="inline-edit-input" data-field="oldMeterModel" value="${escapedVal}" onkeydown="handleInlineEditKeydown(event)"><select onchange="this.previousElementSibling.value = this.value; this.selectedIndex = 0;"><option value="" disabled selected></option>${optionsHtml}</select></div>`;
             } else if (field === 'newGasDirection') {
                 let optionsHtml = DIRECTION_OPTIONS.map(d => `<option value="${d}">${d}</option>`).join('');
-                return `<div class="inline-input-group"><input type="text" class="inline-edit-input" data-field="newGasDirection" value="${escapedVal}" onkeydown="handleInlineEditKeydown(event)"><select onchange="this.previousElementSibling.value = this.value; this.selectedIndex = 0;"><option value="" disabled selected>▼</option>${optionsHtml}</select></div>`;
+                return `<div class="inline-input-group"><input type="text" class="inline-edit-input" data-field="newGasDirection" value="${escapedVal}" onkeydown="handleInlineEditKeydown(event)"><select onchange="this.previousElementSibling.value = this.value; this.selectedIndex = 0;"><option value="" disabled selected></option>${optionsHtml}</select></div>`;
             } else if (field === 'uirgLocation') {
                 let optionsHtml = LOCATION_OPTIONS.map(l => `<option value="${l}">${l}</option>`).join('');
-                return `<div class="inline-input-group"><input type="text" class="inline-edit-input" data-field="uirgLocation" value="${escapedVal}" onkeydown="handleInlineEditKeydown(event)"><select onchange="this.previousElementSibling.value = this.value; this.selectedIndex = 0;"><option value="" disabled selected>▼</option>${optionsHtml}</select></div>`;
+                return `<div class="inline-input-group"><input type="text" class="inline-edit-input" data-field="uirgLocation" value="${escapedVal}" onkeydown="handleInlineEditKeydown(event)"><select onchange="this.previousElementSibling.value = this.value; this.selectedIndex = 0;"><option value="" disabled selected></option>${optionsHtml}</select></div>`;
             }
             return `<input type="text" class="inline-edit-input" data-field="${field}" value="${escapedVal}" onkeydown="handleInlineEditKeydown(event)">`;
         }
@@ -2318,12 +2320,13 @@
             
             const blocks = splitIntoRecords(text);
             const extracted = blocks.map(extractRecord).filter(Boolean);
-            const existingSerials = new Set(dbList.map(i => i.serial).filter(Boolean));
-            
+            const reportKey = rec => [String(rec.serial || '').replace(/\s+/g, ''), String(rec.date || '').trim()].join('|');
+            const existingReports = new Set(dbList.map(reportKey));
             let imported = 0;
             const unique = extracted.filter(rec => {
-                if (rec.serial && existingSerials.has(rec.serial)) return false;
-                if (rec.serial) existingSerials.add(rec.serial);
+                const key = reportKey(rec);
+                if (rec.serial && existingReports.has(key)) return false;
+                if (rec.serial) existingReports.add(key);
                 return true;
             });
 
