@@ -1238,6 +1238,7 @@
                     '<div style="font-size:.76rem;color:var(--text-muted);margin-top:4px;">В корзине с ' + escapeHTML(deletedDate) + '</div></div>' +
                     '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">' +
                     '<button class="btn btn-outline btn-small" onclick="editRecord(\'' + escapeHTML(record.id) + '\');closeModal(\'trashModal\')">Открыть</button>' +
+                    (record.storagePath || record.reportId ? '<button class="btn btn-primary btn-small" onclick="downloadReportZip(\'' + escapeHTML(record.id) + '\', event)">Скачать ZIP</button>' : '') +
                     '<button class="btn btn-success btn-small" onclick="restoreTrashedRecord(\'' + escapeHTML(record.id) + '\')">Восстановить</button>' +
                     '<button class="btn btn-danger btn-small" onclick="permanentlyDeleteTrashedRecord(\'' + escapeHTML(record.id) + '\')">Удалить окончательно</button>' +
                     '</div></div></div>';
@@ -1623,7 +1624,7 @@
             const now = new Date();
             const todayStr = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}`;
             
-            let todayRecords = dbList.filter(item => item.date && item.date.split(',')[0].trim() === todayStr);
+            let todayRecords = getActiveRecords().filter(item => item.date && item.date.split(',')[0].trim() === todayStr);
 
             if (todayRecords.length === 0) {
                 document.getElementById('detailsTitle').innerText = 'Установки сегодня';
@@ -1697,7 +1698,7 @@
         function showDetails(installerName) {
             const filterMonth = document.getElementById('filterMonth').value;
             const filterDate = document.getElementById('filterDate').value;
-            let records = dbList.filter(item => (item.installer || 'Неизвестно') === installerName);
+            let records = getActiveRecords().filter(item => (item.installer || 'Неизвестно') === installerName);
 
             if (filterMonth || filterDate) {
                 records = records.filter(item => {
@@ -1748,7 +1749,7 @@
             const newName = prompt('Введите новое имя монтажника:', installer);
             if (newName && newName !== installer) {
                 const batchUpdates = {};
-                dbList.forEach(item => {
+                getActiveRecords().forEach(item => {
                     let inst = item.installer || 'Неизвестно';
                     if (inst === installer) batchUpdates[`${item.id}/installer`] = newName;
                 });
