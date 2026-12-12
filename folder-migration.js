@@ -17,7 +17,9 @@
     }
 
     function normalizeDate(value) {
-        const text = String(value == null ? '' : value).trim();
+        // У некоторых папок после даты стоит служебный символ '+'.
+        // Поддерживаем оба формата: YYYY-MM-DD+ и DD.MM.YYYY+.
+        const text = String(value == null ? '' : value).trim().replace(/\s*\+$/, '');
         let match = text.match(/(\d{4})[-.](\d{1,2})[-.](\d{1,2})/);
         if (match) return match[1] + '-' + String(match[2]).padStart(2, '0') + '-' + String(match[3]).padStart(2, '0');
         match = text.match(/(\d{1,2})[.\-/](\d{1,2})[.\-/](\d{4})/);
@@ -154,7 +156,13 @@
                     plan.push(item); continue;
                 }
                 let narrowed = candidates;
-                if (identity.date) narrowed = candidates.filter(record => normalizeDate(record.date) === identity.date);
+                if (!identity.date) {
+                    item.status = 'date-unrecognized';
+                    item.reason = 'Не удалось распознать дату в названии папки. Автоматическая привязка запрещена; проверьте дату вручную.';
+                    plan.push(item);
+                    continue;
+                }
+                narrowed = candidates.filter(record => normalizeDate(record.date) === identity.date);
                 if (narrowed.length === 1) {
                     const target = narrowed[0];
                     const legacyId = String(target.legacyId || '').trim();
@@ -207,6 +215,7 @@
         const record = item.candidates.find(candidate => candidate.id === (select && select.value));
         if (!record) return alert('Выберите запись из таблицы.');
         if (normalizeSerial(record.serial) !== item.serialFromFolder) return alert('Заводской номер записи не совпадает с номером в названии папки. Привязка запрещена.');
+        if (item.folderDate && normalizeDate(record.date) !== item.folderDate) return alert('Дата записи не совпадает с датой в названии папки. Выберите строку с правильной датой.');
         const legacyId = String(record.legacyId || '').trim();
         if (!legacyId) return alert('У выбранной записи нет legacyId. Повторно проверьте импорт Excel.');
         if (record.storagePath) return alert('У выбранной записи уже есть привязанный ZIP.');
