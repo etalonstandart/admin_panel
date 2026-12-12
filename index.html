@@ -328,6 +328,38 @@
         }
         .inline-edit-input:focus { background-color: #f0f9ff; }
 
+        /* Во время редактирования убираем большие отступы обычных ячеек,
+           чтобы ширина поля ввода использовалась для текста, а не для пустого места. */
+        .editing-row td[data-field] {
+            padding: 6px 7px !important;
+            overflow: visible !important;
+            text-overflow: clip !important;
+            white-space: nowrap !important;
+        }
+        .editing-row .inline-edit-input {
+            display: block;
+            width: 100%;
+            min-width: 0;
+            max-width: 100%;
+        }
+        .editing-row .inline-input-group {
+            display: flex;
+            width: 100%;
+            min-width: 0;
+            gap: 4px;
+        }
+        .editing-row .inline-input-group .inline-edit-input {
+            flex: 1 1 0;
+            width: 0;
+            min-width: 0;
+        }
+        .editing-row .inline-input-group select {
+            flex: 0 0 28px;
+            width: 28px;
+            min-width: 28px;
+            max-width: 28px;
+        }
+
         .inline-input-group {
             display: flex;
             align-items: center;
@@ -2022,6 +2054,41 @@
             }
         }
 
+        function getInlineEditColumnWidth(field, value, currentWidth) {
+            const text = String(value == null ? '' : value);
+            const dropdownFields = ['model', 'oldMeterModel', 'newGasDirection', 'uirgLocation'];
+            const minWidths = {
+                installer: 150,
+                objectName: 210,
+                city: 150,
+                address: 240,
+                consumer: 190,
+                position: 150,
+                totalPower: 110,
+                model: 190,
+                serial: 175,
+                verificationDate: 150,
+                newGasDirection: 170,
+                simCardNumber: 210,
+                oldMeterModel: 190,
+                oldMeterSerial: 175,
+                oldMeterReadings: 170,
+                controllerSeal: 170,
+                uirgLocation: 160,
+                ls: 150,
+                gps: 230,
+                comment: 250,
+                date: 180
+            };
+
+            // Оценка ширины по длине значения. Для полей с выпадающим списком
+            // оставляем дополнительное место под кнопку выбора.
+            const extraWidth = dropdownFields.includes(field) ? 58 : 24;
+            const estimatedWidth = Math.ceil(text.length * 8.2 + extraWidth);
+            const contentWidth = Math.min(560, Math.max(minWidths[field] || 130, estimatedWidth));
+            return Math.max(Math.ceil(Number(currentWidth) || 0), contentWidth);
+        }
+
         function enableRowEdit(tr, id, event) {
             if (event.target.tagName === 'INPUT' || event.target.tagName === 'BUTTON' || event.target.type === 'checkbox') return;
             if (event.target.classList.contains('resizer')) return; 
@@ -2046,7 +2113,7 @@
                 else { const titleEl = td.querySelector('.object-title-text'); val = titleEl ? titleEl.innerText : td.innerText; }
 
                 if (val === '-') val = '';
-                let w = widths[index];
+                let w = getInlineEditColumnWidth(field, val, widths[index]);
                 td.style.width = w + 'px'; td.style.minWidth = w + 'px'; td.style.maxWidth = w + 'px';
                 td.innerHTML = generateInlineFieldHtml(field, val);
             });
@@ -2082,7 +2149,7 @@
                         else { const titleEl = td.querySelector('.object-title-text'); val = titleEl ? titleEl.innerText : td.innerText; }
                         
                         if (val === '-') val = '';
-                        let w = widths[index];
+                        let w = getInlineEditColumnWidth(field, val, widths[index]);
                         td.style.width = w + 'px'; td.style.minWidth = w + 'px'; td.style.maxWidth = w + 'px';
                         td.innerHTML = generateInlineFieldHtml(field, val);
                     });
