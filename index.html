@@ -1158,8 +1158,15 @@
             if (!record) return '';
             const serial = String(record.serial || '').trim().replace(/[^a-zа-яё0-9-]/gi, '_').slice(0, 40);
             let date = String(record.date || '').split(',')[0].trim();
+            const datePattern = /(\d{1,2}\.\d{1,2}\.\d{4}|\d{4}-\d{1,2}-\d{1,2})/;
             if (!date && record.legacyFolderName) {
-                const match = String(record.legacyFolderName).match(/(\d{1,2}\.\d{1,2}\.\d{4}|\d{4}-\d{1,2}-\d{1,2})/);
+                const match = String(record.legacyFolderName).match(datePattern);
+                if (match) date = match[1];
+            }
+            // В старых записях поле date может отсутствовать. Берём дату
+            // из исходного имени ZIP, но заводской номер всегда берём из записи.
+            if (!date && record.archiveName) {
+                const match = String(record.archiveName).match(datePattern);
                 if (match) date = match[1];
             }
             const dateMatch = date.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
@@ -2025,8 +2032,7 @@
             const button = event && event.currentTarget;
             if (button) { button.disabled = true; button.textContent = 'Поиск…'; }
             try {
-                // Читаем запись напрямую из Realtime Database, чтобы имя ZIP всегда
-                // соответствовало последнему сохранённому заводскому номеру.
+                // Всегда используем свежую запись из Firebase, а не кеш таблицы.
                 const freshSnapshot = await dbRef.child(recordId).once('value');
                 const record = freshSnapshot.val();
                 if (!record) throw new Error('Запись не найдена.');
@@ -2036,7 +2042,6 @@
                 }
 
                 let fileRef = null;
-                let fileMetadata = null;
                 if (record.storagePath) {
                     let path = String(record.storagePath).trim();
                     while (path.startsWith('/')) path = path.slice(1);
@@ -2044,13 +2049,12 @@
                         throw new Error('В записи указан недопустимый путь к ZIP.');
                     }
                     fileRef = storage.ref().child(path);
-                    fileMetadata = await fileRef.getMetadata();
                 } else {
                     const reportId = String(record.reportId).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
                     let lastStorageError = null;
                     for (const mode of ['commerce', 'population']) {
                         const candidate = storage.ref().child('reports/' + mode + '/' + reportId + '.zip');
-                        try { fileMetadata = await candidate.getMetadata(); fileRef = candidate; break; }
+                        try { await candidate.getMetadata(); fileRef = candidate; break; }
                         catch (error) {
                             lastStorageError = error;
                             if (error && error.code === 'storage/object-not-found') continue;
@@ -2059,23 +2063,27 @@
                     }
                     if (!fileRef) {
                         if (lastStorageError && lastStorageError.code === 'storage/unauthorized') throw lastStorageError;
-                        throw new Error('ZIP ещё не появился в Storage или для этой записи не создавался облачный архив.');
+                        throw new Error('ZIP не найден в Storage для этой записи.');
                     }
                 }
 
-                const computedName = buildArchiveDisplayName(record);
-                const storedName = record.archiveName || (fileMetadata && fileMetadata.customMetadata && fileMetadata.customMetadata.archiveName);
-                const fallbackName = (record.serial || record.reportId || record.id) + '_' + String(record.date || '').replace(/[^0-9.]/g, '_');
-                let filename = String(computedName || storedName || fallbackName || record.id);
-                filename = filename.split('/').pop().split(String.fromCharCode(92)).pop();
-                filename = filename.replace(/[<>:"|?*]/g, '_').replaceAll(String.fromCharCode(13), '_').replaceAll(String.fromCharCode(10), '_');
-                // Не допускаем повторное добавление расширения .zip.
-                if (!filename.toLowerCase().endsWith('.zip')) filename += '.zip';
+                const metadata = await fileRef.getMetadata();
+                // Имя строится по актуальному serial. Дата берётся из записи,
+                // а для старых записей — из ранее сохранённого имени ZIP.
+                let filename = buildArchiveDisplayName(record);
+                if (!filename) {
+                    const oldName = String(record.archiveName || metadata.customMetadata?.archiveName || metadata.name || 'report.zip');
+                    filename = oldName.split('/').pop().split(String.fromCharCode(92)).pop();
+                }
+                filename = filename.replace(/(?:\.zip)+$/i, '').replace(/[<>:"|?*\\/]/g, '_')
+                    .replace(/[\r\n]/g, '_') + '.zip';
 
                 const contentDisposition = buildArchiveContentDisposition(filename);
-                if (fileMetadata.contentDisposition !== contentDisposition) {
-                    fileMetadata = await fileRef.updateMetadata({ contentDisposition: contentDisposition });
-                }
+                const customMetadata = Object.assign({}, metadata.customMetadata || {}, { archiveName: filename });
+                await fileRef.updateMetadata({
+                    contentDisposition: contentDisposition,
+                    customMetadata: customMetadata
+                });
                 await dbRef.child(recordId).update({
                     archiveName: filename,
                     archiveRenameStatus: 'synced',
@@ -2083,11 +2091,21 @@
                     archiveRenameError: null
                 });
 
+                // Атрибут download часто игнорируется браузером для Firebase URL
+                // другого домена. Скачиваем Blob и задаём имя локальной ссылке.
+                const downloadUrl = await fileRef.getDownloadURL();
+                const response = await fetch(downloadUrl, { cache: 'no-store' });
+                if (!response.ok) throw new Error('Firebase Storage вернул ошибку загрузки: HTTP ' + response.status);
+                const blob = await response.blob();
+                const objectUrl = URL.createObjectURL(blob);
                 const link = document.createElement('a');
-                link.href = await fileRef.getDownloadURL();
+                link.href = objectUrl;
                 link.download = filename;
                 link.rel = 'noopener noreferrer';
-                document.body.appendChild(link); link.click(); link.remove();
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
             } catch (error) {
                 console.error('STM Admin: ZIP download failed:', error);
                 alert('Не удалось скачать ZIP: ' + (error && error.message ? error.message : 'неизвестная ошибка'));
