@@ -1154,6 +1154,62 @@
             return null;
         }
 
+        function buildArchiveDisplayName(record) {
+            if (!record) return '';
+            const serial = String(record.serial || '').trim().replace(/[^a-zа-яё0-9-]/gi, '_').slice(0, 40);
+            let date = String(record.date || '').split(',')[0].trim();
+            if (!date && record.legacyFolderName) {
+                const match = String(record.legacyFolderName).match(/(\\d{1,2}\\.\\d{1,2}\\.\\d{4}|\\d{4}-\\d{1,2}-\\d{1,2})/);
+                if (match) date = match[1];
+            }
+            const dateMatch = date.match(/^(\\d{1,2})\\.(\\d{1,2})\\.(\\d{4})$/);
+            if (dateMatch) date = dateMatch[1].padStart(2, '0') + '.' + dateMatch[2].padStart(2, '0') + '.' + dateMatch[3];
+            const isoMatch = date.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})$/);
+            if (isoMatch) date = isoMatch[3].padStart(2, '0') + '.' + isoMatch[2].padStart(2, '0') + '.' + isoMatch[1];
+            if (!serial || !date) return '';
+            return serial + '_' + date + '.zip';
+        }
+
+        function buildArchiveContentDisposition(filename) {
+            const safe = String(filename || 'report.zip').split(/[\\\\/]/).pop();
+            const ascii = safe.replace(/[\\r\\n]/g, '_').replace(/["\\\\;]/g, '_').replace(/[^\\x20-\\x7E]/g, '_') || 'report.zip';
+            const encoded = encodeURIComponent(safe).replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
+            return 'attachment; filename="' + ascii + '"; filename*=UTF-8\\'\\'' + encoded;
+        }
+
+        async function syncArchiveDisplayName(recordId, mergedRecord) {
+            const record = mergedRecord || dbList.find(item => item.id === recordId);
+            if (!record || (!record.storagePath && !record.reportId)) return;
+            const nextName = buildArchiveDisplayName(record);
+            if (!nextName) return;
+            try {
+                await dbRef.child(recordId).update({ archiveName: nextName, archiveRenameStatus: 'pending', archiveRenameError: null });
+                const archive = await findArchiveForRecord(record);
+                if (!archive) {
+                    await dbRef.child(recordId).update({ archiveRenameStatus: 'missing', archiveRenameError: 'ZIP не найден в Storage' });
+                    return;
+                }
+                const customMetadata = Object.assign({}, archive.metadata.customMetadata || {}, { archiveName: nextName });
+                await archive.ref.updateMetadata({
+                    contentDisposition: buildArchiveContentDisposition(nextName),
+                    customMetadata: customMetadata
+                });
+                await dbRef.child(recordId).update({
+                    archiveName: nextName,
+                    archiveRenameStatus: 'synced',
+                    archiveRenamedAt: Date.now(),
+                    archiveRenameError: null
+                });
+            } catch (error) {
+                console.error('STM Admin: archive rename pending:', recordId, error);
+                await dbRef.child(recordId).update({
+                    archiveName: nextName,
+                    archiveRenameStatus: 'pending',
+                    archiveRenameError: String(error && error.message || error)
+                }).catch(() => {});
+            }
+        }
+
         function isArchiveUsedByAnotherRecord(record, archivePath) {
             return dbList.some(other => {
                 if (!other || other.id === record.id) return false;
@@ -1969,7 +2025,7 @@
                         throw new Error('ZIP ещё не появился в Storage или для этой записи не создавался облачный архив.');
                     }
                 }
-                const storedName = (fileMetadata && fileMetadata.customMetadata && fileMetadata.customMetadata.archiveName) || record.archiveName;
+                const storedName = record.archiveName || (fileMetadata && fileMetadata.customMetadata && fileMetadata.customMetadata.archiveName);
                 const fallbackName = (record.serial || record.reportId || record.id) + '_' + String(record.date || '').replace(/[^0-9.]/g, '_');
                 let filename = String(storedName || fallbackName || record.id).split(/[\\\\/]/).pop();
                 filename = filename.replace(/[<>:"|?*\\\\\r\n]/g, '_');
@@ -2357,16 +2413,29 @@
         function saveInlineEdit() {
             const rows = document.querySelectorAll('tr.editing-row');
             let batchUpdates = {};
+            const archiveRenameJobs = [];
             rows.forEach(tr => {
                 let id = tr.querySelector('.row-checkbox').value;
+                const previous = dbList.find(item => item.id === id) || {};
+                const patch = {};
                 let inputs = tr.querySelectorAll('.inline-edit-input');
-                inputs.forEach(inp => { batchUpdates[`${id}/${inp.getAttribute('data-field')}`] = inp.value.trim(); });
+                inputs.forEach(inp => {
+                    const field = inp.getAttribute('data-field');
+                    const value = inp.value.trim();
+                    batchUpdates[`${id}/${field}`] = value;
+                    patch[field] = value;
+                });
+                if ((previous.serial !== undefined && previous.serial !== patch.serial && patch.serial !== undefined) ||
+                    (previous.date !== undefined && previous.date !== patch.date && patch.date !== undefined)) {
+                    archiveRenameJobs.push({ id, record: Object.assign({}, previous, patch) });
+                }
             });
             if (Object.keys(batchUpdates).length === 0) return cancelInlineEdit();
-            dbRef.update(batchUpdates).then(() => {
+            dbRef.update(batchUpdates).then(async () => {
+                await Promise.all(archiveRenameJobs.map(job => syncArchiveDisplayName(job.id, job.record)));
                 isInlineEditing = false;
                 document.getElementById('btnInlineEdit').style.display = 'inline-block'; document.getElementById('btnInlineSave').style.display = 'none'; document.getElementById('btnInlineCancel').style.display = 'none';
-                renderFullTable(); 
+                renderFullTable();
             }).catch(e => alert('Ошибка: ' + e.message));
         }
 
@@ -2395,7 +2464,14 @@
             data.passport = document.getElementById('e_passport').checked;
             
             if (id) {
-                dbRef.child(id).update(data).then(() => closeModal('editModal')).catch(e => alert(e.message));
+                const previous = dbList.find(item => item.id === id) || {};
+                const merged = Object.assign({}, previous, data);
+                dbRef.child(id).update(data).then(async () => {
+                    if (previous.serial !== merged.serial || previous.date !== merged.date) {
+                        await syncArchiveDisplayName(id, merged);
+                    }
+                    closeModal('editModal');
+                }).catch(e => alert(e.message));
             } else {
                 data.timestamp = Date.now();
                 dbRef.push(data).then(() => closeModal('editModal')).catch(e => alert(e.message));
@@ -2590,7 +2666,7 @@
                             data.date = date ? (time ? date + ', ' + time : date) : '';
                         }
                         if (match) {
-                            operations.push({ type:'update', id:match.id, data:data });
+                            operations.push({ type:'update', id:match.id, data:data, previous:match.value });
                             updated++;
                         } else {
                             const newId = dbRef.push().key;
@@ -2617,6 +2693,10 @@
                             else Object.keys(op.data).forEach(field => { updates[op.id + '/' + field] = op.data[field]; });
                         });
                         await dbRef.update(updates);
+                        await Promise.all(batch.filter(op => op.type === 'update' && op.previous &&
+                            ((Object.prototype.hasOwnProperty.call(op.data, 'serial') && op.previous.serial !== op.data.serial) ||
+                             (Object.prototype.hasOwnProperty.call(op.data, 'date') && op.previous.date !== op.data.date)))
+                            .map(op => syncArchiveDisplayName(op.id, Object.assign({}, op.previous, op.data))));
                         written += batch.length;
                         status.textContent = 'Импорт Excel: обработано ' + written + ' из ' + operations.length +
                             '. Добавлено: ' + added + ', обновлено: ' + updated + '.';
