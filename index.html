@@ -10,6 +10,7 @@
     <script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-database-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-storage-compat.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -536,6 +537,7 @@
                     <button class="btn btn-primary" onclick="openImportModal()">Импорт текста</button>
                     <button class="btn btn-success" onclick="openAddRecordModal()">Добавить запись</button>
                     <button class="btn btn-warning" onclick="openExcelImportModal()">Импорт из Excel</button>
+                    <button class="btn btn-outline" onclick="openFoldersImportModal()">Импорт папок</button>
                     <button class="btn btn-primary" onclick="exportToExcel()">Выгрузить Excel</button>
                 </div>
             </div>
@@ -690,7 +692,7 @@
         <div class="modal" style="max-width: 500px;">
             <div class="modal-header"><span>Импорт и обновление из Excel</span><button class="modal-close" onclick="closeModal('importExcelModal')">&times;</button></div>
             <div class="modal-body">
-                <p style="font-size:0.9rem; color:var(--text-muted); margin-bottom: 12px;">Загрузите отредактированный файл <b>.xlsx</b> или <b>.xls</b>. <br><br><b>Важно:</b> Система обновляет записи по столбцу <b>ID_Системы</b>. Не удаляйте этот столбец в Excel, иначе создадутся дубликаты!</p>
+                <p style="font-size:0.9rem; color:var(--text-muted); margin-bottom: 12px;">Загрузите файл <b>.xlsx</b> или <b>.xls</b>. Записи импортируются по старому <b>ID_Системы</b> и сохраняются с полем <b>legacyId</b>. Заводской номер счётчика не используется как ключ импорта: совпадающие номера не объединяют разные отчёты.</p>
                 <div style="margin-bottom:12px; text-align: center; padding: 20px; border: 2px dashed var(--border-color); border-radius: var(--radius);">
                     <label class="btn btn-primary" style="display:inline-block; cursor:pointer;">
                         Выбрать файл Excel
@@ -705,6 +707,55 @@
         </div>
     </div>
 
+    <div class="modal-overlay" id="migrationFoldersModal">
+        <div class="modal" style="max-width:900px; max-height:92vh; overflow-y:auto;">
+            <div class="modal-header">
+                <span>Импорт папок старых фотоотчётов</span>
+                <button class="modal-close" onclick="closeFoldersImportModal()">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:10px; padding:12px; margin-bottom:12px; color:#1e3a8a; line-height:1.5;">
+                    <b>Заводской номер берётся только из названия папки.</b>
+                    Например: <b>15226091356_2026-10-04</b> — номер <b>15226091356</b>, дата папки <b>04.10.2026</b>.
+                </div>
+                <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:10px; padding:12px; margin-bottom:12px; color:#9a3412; line-height:1.5;">
+                    <b>Важно:</b> содержимое <b>report_info.txt</b> не читается для поиска и сопоставления, потому что в нём могут оставаться ошибки монтажников. Файл будет включён в ZIP без изменений. Для сопоставления используются номер и дата из названия папки и исправленные диспетчером данные таблицы.
+                </div>
+                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px; margin-bottom:14px; color:#334155; line-height:1.5;">
+                    Сначала импортируйте Excel через кнопку «Импорт из Excel». Затем выберите на компьютере родительскую папку, внутри которой находятся папки отчётов. Сначала выполняется только проверка. Запись в базу и загрузка ZIP начнутся только после отдельного нажатия «Начать перенос».
+                </div>
+                <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:12px;">
+                    <label class="btn btn-primary" style="display:inline-flex; cursor:pointer;">
+                        Выбрать родительскую папку
+                        <input type="file" id="legacyFoldersInput" webkitdirectory directory multiple style="display:none;" onchange="analyzeLegacyFolders(event)">
+                    </label>
+                    <span id="legacyFolderSelectionName" style="font-size:.82rem; color:var(--text-muted);">Папка не выбрана</span>
+                </div>
+                <div id="legacyFolderStatus" style="font-size:.9rem; font-weight:600; margin:10px 0; color:var(--text-primary);">Ожидается выбор папки.</div>
+                <div id="legacyFolderSummary" hidden style="display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px; margin:12px 0;">
+                    <div class="stat-card"><div class="stat-number" id="legacyFolderCount">0</div><div class="stat-label">Папок найдено</div></div>
+                    <div class="stat-card"><div class="stat-number" id="legacyFolderMatched">0</div><div class="stat-label">Готовы к переносу</div></div>
+                    <div class="stat-card"><div class="stat-number" id="legacyFolderAlready">0</div><div class="stat-label">Уже привязано</div></div>
+                    <div class="stat-card"><div class="stat-number" id="legacyFolderIssues">0</div><div class="stat-label">Требуют проверки</div></div>
+                </div>
+                <div id="legacyFolderIssuesList" style="max-height:300px; overflow:auto; font-size:.82rem; line-height:1.45;"></div>
+                <div id="legacyMigrationProgressWrap" hidden style="margin-top:16px;">
+                    <div style="display:flex; justify-content:space-between; gap:10px; font-size:.82rem; margin-bottom:6px;">
+                        <span id="legacyMigrationProgressText">Перенос не запущен</span>
+                        <b id="legacyMigrationProgressPercent">0%</b>
+                    </div>
+                    <div style="height:12px; background:#e2e8f0; border-radius:20px; overflow:hidden;">
+                        <div id="legacyMigrationProgressBar" style="height:100%; width:0%; background:#16a34a; transition:width .2s;"></div>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer" style="display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end;">
+                <button class="btn btn-outline" id="legacyMigrationPauseBtn" onclick="pauseLegacyFoldersMigration()" disabled>Остановить после текущей папки</button>
+                <button class="btn btn-outline" id="legacyMigrationCloseBtn" onclick="closeFoldersImportModal()">Закрыть</button>
+                <button class="btn btn-success" id="legacyMigrationStartBtn" onclick="startLegacyFoldersMigration()" disabled>Начать перенос</button>
+            </div>
+        </div>
+    </div>
     <!-- Модалка редактирования -->
     <div class="modal-overlay" id="editModal">
         <div class="modal">
@@ -1266,6 +1317,11 @@
         document.querySelectorAll('.modal-overlay').forEach(el => {
             el.addEventListener('click', (e) => {
                 if (el.id === 'importExcelModal' && e.target === el) closeModal(el.id);
+                if (el.id === 'migrationFoldersModal') {
+                    if (window.legacyFolderMigrationRunning || e.target !== el) return;
+                    closeFoldersImportModal();
+                    return;
+                }
                 if (el.id === 'editModal' || el.id === 'addBatchModal' || el.id === 'addItemModal' || el.id === 'plannedModal' || el.id === 'exactDuplicatesModal') return; 
                 if (e.target === el) closeModal(el.id);
             });
@@ -1738,81 +1794,58 @@
             const button = event && event.currentTarget;
             const record = dbList.find(item => item.id === recordId);
             if (!record) return alert('Запись не найдена.');
-
-            const reportId = String(record.reportId || '').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
-            if (!reportId) return alert('У этой записи нет идентификатора ZIP-архива.');
-
+            if (!record.storagePath && !record.reportId) return alert('Для этой записи ещё не привязан ZIP-архив.');
             if (button) { button.disabled = true; button.textContent = 'Поиск…'; }
-
             try {
-                const modes = ['commerce', 'population'];
                 let fileRef = null;
                 let fileMetadata = null;
-                let lastStorageError = null;
-
-                for (const mode of modes) {
-                    const candidate = storage.ref().child('reports/' + mode + '/' + reportId + '.zip');
-                    try {
-                        fileMetadata = await candidate.getMetadata();
-                        fileRef = candidate;
-                        break;
-                    } catch (error) {
-                        lastStorageError = error;
-                        if (error && error.code === 'storage/object-not-found') continue;
-                        throw error;
+                if (record.storagePath) {
+                    const path = String(record.storagePath).replace(/^\/+/, '');
+                    if (!path.startsWith('reports/') || path.split('/').includes('..')) {
+                        throw new Error('В записи указан недопустимый путь к ZIP.');
+                    }
+                    fileRef = storage.ref().child(path);
+                    fileMetadata = await fileRef.getMetadata();
+                } else {
+                    const reportId = String(record.reportId).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
+                    let lastStorageError = null;
+                    for (const mode of ['commerce', 'population']) {
+                        const candidate = storage.ref().child('reports/' + mode + '/' + reportId + '.zip');
+                        try { fileMetadata = await candidate.getMetadata(); fileRef = candidate; break; }
+                        catch (error) {
+                            lastStorageError = error;
+                            if (error && error.code === 'storage/object-not-found') continue;
+                            throw error;
+                        }
+                    }
+                    if (!fileRef) {
+                        if (lastStorageError && lastStorageError.code === 'storage/unauthorized') throw lastStorageError;
+                        throw new Error('ZIP ещё не появился в Storage или для этой записи не создавался облачный архив.');
                     }
                 }
-
-                if (!fileRef) {
-                    if (lastStorageError && lastStorageError.code === 'storage/unauthorized') {
-                        throw lastStorageError;
-                    }
-                    throw new Error('ZIP ещё не появился в Storage или для этой записи не создавался облачный архив.');
-                }
-
-                // Для старых ZIP обновляем HTTP Content-Disposition на имя,
-                // которое было присвоено архиву на телефоне при сохранении.
-                const storedName = fileMetadata && fileMetadata.customMetadata && fileMetadata.customMetadata.archiveName;
-                const fallbackName = (record.serial || reportId) + '_' + (record.date || '').replace(/[^0-9.]/g, '_');
-                let filename = String(storedName || fallbackName || reportId).split(/[\\/]/).pop();
-                filename = filename.replace(/[<>:"|?*\\\r\n]/g, '_');
-                if (!/\.zip$/i.test(filename)) filename += '.zip';
-
-                const asciiFilename = filename
-                    .replace(/[\r\n]/g, '_')
-                    .replace(/["\\;]/g, '_')
-                    .replace(/[^\x20-\x7E]/g, '_') || 'report.zip';
-                const encodedFilename = encodeURIComponent(filename)
-                    .replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
-                const contentDisposition = 'attachment; filename="' + asciiFilename +
-                    '"; filename*=UTF-8\'\'' + encodedFilename;
-
+                const storedName = (fileMetadata && fileMetadata.customMetadata && fileMetadata.customMetadata.archiveName) || record.archiveName;
+                const fallbackName = (record.serial || record.reportId || record.id) + '_' + String(record.date || '').replace(/[^0-9.]/g, '_');
+                let filename = String(storedName || fallbackName || record.id).split(/[\\\\/]/).pop();
+                filename = filename.replace(/[<>:"|?*\\\\\r\n]/g, '_');
+                if (!/\\.zip$/i.test(filename)) filename += '.zip';
+                const asciiFilename = filename.replace(/[\r\n]/g, '_').replace(/["\\\\;]/g, '_').replace(/[^\x20-\x7E]/g, '_') || 'report.zip';
+                const encodedFilename = encodeURIComponent(filename).replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
+                const contentDisposition = 'attachment; filename="' + asciiFilename + '"; filename*=UTF-8\'\'' + encodedFilename;
                 if (fileMetadata.contentDisposition !== contentDisposition) {
-                    fileMetadata = await fileRef.updateMetadata({
-                        contentDisposition: contentDisposition
-                    });
+                    fileMetadata = await fileRef.updateMetadata({ contentDisposition: contentDisposition });
                 }
-
-                const downloadUrl = await fileRef.getDownloadURL();
                 const link = document.createElement('a');
-                link.href = downloadUrl;
+                link.href = await fileRef.getDownloadURL();
                 link.download = filename;
                 link.rel = 'noopener noreferrer';
-                document.body.appendChild(link);
-                link.click();
-                link.remove();
+                document.body.appendChild(link); link.click(); link.remove();
             } catch (error) {
                 console.error('STM Admin: ZIP download failed:', error);
-                const message = error && error.message ? error.message : 'Неизвестная ошибка';
-                alert('Не удалось скачать ZIP: ' + message);
+                alert('Не удалось скачать ZIP: ' + (error && error.message ? error.message : 'неизвестная ошибка'));
             } finally {
-                if (button) {
-                    button.disabled = false;
-                    button.textContent = 'ZIP ↓';
-                }
+                if (button) { button.disabled = false; button.textContent = 'ZIP ↓'; }
             }
         }
-
         function updatePassport(id, isChecked) {
             dbRef.child(id).update({ passport: isChecked }).catch(e => alert('Ошибка сохранения: ' + e.message));
         }
@@ -2029,7 +2062,7 @@
                     <td data-field="comment">${escapeHTML(item.comment || '-')}</td>
                     <td data-field="date">${escapeHTML(item.date || '-')}</td>
                     <td class="text-center" style="display:flex; gap: 4px; justify-content:center; align-items:center;">
-                        <button class="btn btn-primary btn-small zip-download-btn" onclick="downloadReportZip('${item.id}', event)" title="Скачать ZIP-архив отчёта" ${item.reportId ? '' : 'disabled'}>ZIP ↓</button>
+                        <button class="btn btn-primary btn-small zip-download-btn" onclick="downloadReportZip('${item.id}', event)" title="Скачать ZIP-архив отчёта" ${(item.reportId || item.storagePath) ? '' : 'disabled'}>ZIP ↓</button>
                         <button class="btn btn-outline btn-small edit-single-btn" onclick="editRecord('${item.id}')" title="Редактировать">✎</button>
                         <button class="btn btn-danger btn-small del-single-btn" onclick="deleteRecord('${item.id}', event)" title="Удалить">✕</button>
                     </td>
@@ -2315,78 +2348,102 @@
 
         function openExcelImportModal() { document.getElementById('importExcelFileInput').value = ''; document.getElementById('excelImportStatus').innerHTML = ''; openModal('importExcelModal'); }
 
-        function processExcelImport(e) {
-            const file = e.target.files[0]; if (!file) return;
-            const status = document.getElementById('excelImportStatus'); status.innerHTML = 'Чтение файла...'; status.style.color = 'var(--text-primary)';
-
+        async function processExcelImport(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            const status = document.getElementById('excelImportStatus');
+            status.textContent = 'Чтение файла...';
+            status.style.color = 'var(--text-primary)';
             const reader = new FileReader();
-            reader.onload = function(evt) {
+            reader.onload = async function(evt) {
+                let written = 0, added = 0, updated = 0, missingId = 0, duplicateInFile = 0, duplicateInDb = 0;
                 try {
-                    const workbook = XLSX.read(evt.target.result, {type: 'array'});
-                    const json = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], {defval: "", raw: false});
-                    status.innerHTML = `Обработка ${json.length} строк... Пожалуйста, подождите.`;
-
-                    let updates = {}; let updated = 0; let added = 0;
+                    const workbook = XLSX.read(evt.target.result, { type: 'array' });
+                    const sheetName = workbook.SheetNames[0];
+                    if (!sheetName) throw new Error('В Excel не найден лист с данными.');
+                    const rows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: '', raw: false });
+                    if (!rows.length) throw new Error('В Excel нет строк с данными.');
+                    if (!Object.prototype.hasOwnProperty.call(rows[0], 'ID_Системы')) throw new Error('Не найден обязательный столбец ID_Системы. База не изменена.');
                     const excelMap = {
-                        'Монтажник': 'installer', 'Объект': 'objectName', 'Город/район': 'city', 'Город': 'city', 'Адрес': 'address', 'Потребитель': 'consumer', 'Должность': 'position', 'Мощн.': 'totalPower', 'Модель': 'model', '№': 'serial', 'Дата поверки': 'verificationDate', 'Направл.': 'newGasDirection', 'SIM': 'simCardNumber', 'Ст. модель': 'oldMeterModel', 'Ст. №': 'oldMeterSerial', 'Ст. показ.': 'oldMeterReadings', 'Пломба': 'controllerSeal', 'Расположение': 'uirgLocation', 'ЛС': 'ls', 'GPRS': 'gps', 'Комментарий': 'comment'
+                        'Монтажник':'installer','Объект':'objectName','Город/район':'city','Город':'city','Адрес':'address',
+                        'Потребитель':'consumer','Должность':'position','Мощн.':'totalPower','Модель':'model','№':'serial',
+                        'Дата поверки':'verificationDate','Направл.':'newGasDirection','SIM':'simCardNumber','Ст. модель':'oldMeterModel',
+                        'Ст. №':'oldMeterSerial','Ст. показ.':'oldMeterReadings','Пломба':'controllerSeal','Расположение':'uirgLocation',
+                        'ЛС':'ls','GPRS':'gps','Комментарий':'comment'
                     };
-
-                    const serialMap = {}; dbList.forEach(i => { if (i.serial && i.serial !== '-') serialMap[i.serial] = i; });
-                    const newSerialsInExcel = {}; 
-
-                    json.forEach(row => {
-                        let recordId = row['ID_Системы'];
-                        let serialVal = row['№'] ? String(row['№']).trim() : null;
-                        
-                        let updateData = {};
-                        if (row.hasOwnProperty('Паспорт')) {
-                            let pVal = String(row['Паспорт']).toLowerCase().trim();
-                            updateData.passport = (pVal === 'да' || pVal === '1' || pVal === 'true' || pVal === '+');
+                    const snapshot = await dbRef.once('value');
+                    const existing = new Map();
+                    const duplicateIds = new Set();
+                    snapshot.forEach(child => {
+                        const value = child.val() || {};
+                        const id = String(value.legacyId || child.key || '').trim();
+                        if (!id) return;
+                        if (existing.has(id)) duplicateIds.add(id); else existing.set(id, child.key);
+                    });
+                    const seen = new Set();
+                    const operations = [];
+                    rows.forEach(row => {
+                        let legacyId = String(row['ID_Системы'] == null ? '' : row['ID_Системы']).trim();
+                        if (/^\d+\.0$/.test(legacyId)) legacyId = legacyId.slice(0, -2);
+                        if (!legacyId) { missingId++; return; }
+                        if (seen.has(legacyId)) { duplicateInFile++; return; }
+                        seen.add(legacyId);
+                        if (duplicateIds.has(legacyId)) { duplicateInDb++; return; }
+                        const data = { legacyId: legacyId, migrationSource: 'legacy-excel' };
+                        if (Object.prototype.hasOwnProperty.call(row, 'Паспорт')) {
+                            const v = String(row['Паспорт']).toLowerCase().trim();
+                            data.passport = (v === 'да' || v === '1' || v === 'true' || v === '+');
                         }
-                        
-                        for (let excelKey in excelMap) {
-                            if (row.hasOwnProperty(excelKey)) {
-                                let val = String(row[excelKey]).trim();
-                                updateData[excelMap[excelKey]] = val === '-' ? '' : val;
+                        Object.keys(excelMap).forEach(key => {
+                            if (Object.prototype.hasOwnProperty.call(row, key)) {
+                                const value = String(row[key] == null ? '' : row[key]).trim();
+                                data[excelMap[key]] = value === '-' ? '' : value;
                             }
+                        });
+                        if (Object.prototype.hasOwnProperty.call(row, 'Дата')) {
+                            let date = String(row['Дата'] == null ? '' : row['Дата']).trim();
+                            let time = Object.prototype.hasOwnProperty.call(row, 'Время') ? String(row['Время'] == null ? '' : row['Время']).trim() : '';
+                            if (date === '-') date = ''; if (time === '-') time = '';
+                            data.date = date ? (time ? date + ', ' + time : date) : '';
                         }
-
-                        if (row.hasOwnProperty('Дата')) {
-                            let valD = String(row['Дата']).trim(); let valT = row.hasOwnProperty('Время') ? String(row['Время']).trim() : '';
-                            if (valD === '-') valD = ''; if (valT === '-') valT = '';
-                            updateData['date'] = valD ? (valT ? `${valD}, ${valT}` : valD) : '';
-                        }
-
-                        let targetId = null;
-                        if (recordId && dbList.find(i => i.id === recordId)) targetId = recordId;
-                        else if (serialVal && serialMap[serialVal]) targetId = serialMap[serialVal].id;
-                        else if (serialVal && newSerialsInExcel[serialVal]) targetId = newSerialsInExcel[serialVal];
-
-                        if (targetId) {
-                            for (let key in updateData) updates[`${targetId}/${key}`] = updateData[key];
-                            updated++;
-                        } else {
-                            if(Object.keys(updateData).some(k => updateData[k] && updateData[k] !== '' && k !== 'passport')) {
-                                updateData.timestamp = Date.now();
-                                let newKey = dbRef.push().key; 
-                                updates[newKey] = updateData;
-                                if (serialVal) newSerialsInExcel[serialVal] = newKey; 
-                                added++;
-                            }
+                        const existingId = existing.get(legacyId);
+                        if (existingId) { operations.push({ type:'update', id:existingId, data:data }); updated++; }
+                        else {
+                            const newId = dbRef.push().key;
+                            data.timestamp = Date.now();
+                            operations.push({ type:'create', id:newId, data:data });
+                            existing.set(legacyId, newId);
+                            added++;
                         }
                     });
-
-                    if (Object.keys(updates).length > 0) {
-                        dbRef.update(updates).then(() => {
-                            status.innerHTML = `Успешно! Обновлено: ${updated}, Добавлено новых: ${added}.`;
-                            status.style.color = 'var(--success-color)'; setTimeout(() => closeModal('importExcelModal'), 4000);
-                        }).catch(err => { status.innerHTML = 'Ошибка: ' + err.message; status.style.color = 'var(--danger-color)'; });
-                    } else { status.innerHTML = 'Нет изменений.'; setTimeout(() => closeModal('importExcelModal'), 2000); }
-                } catch (error) { status.innerHTML = 'Ошибка обработки файла.'; status.style.color = 'var(--danger-color)'; }
+                    if (!operations.length) {
+                        status.textContent = 'Нет записей для импорта. Без ID: ' + missingId + ', повторов в Excel: ' + duplicateInFile + ', неоднозначных ID в базе: ' + duplicateInDb + '.';
+                        status.style.color = 'var(--warning-color)';
+                        return;
+                    }
+                    const chunkSize = 100;
+                    for (let offset = 0; offset < operations.length; offset += chunkSize) {
+                        const batch = operations.slice(offset, offset + chunkSize);
+                        const updates = {};
+                        batch.forEach(op => {
+                            if (op.type === 'create') updates[op.id] = op.data;
+                            else Object.keys(op.data).forEach(field => { updates[op.id + '/' + field] = op.data[field]; });
+                        });
+                        await dbRef.update(updates);
+                        written += batch.length;
+                        status.textContent = 'Импорт Excel: обработано ' + written + ' из ' + operations.length + '. Добавлено: ' + added + ', обновлено по ID_Системы: ' + updated + '.';
+                    }
+                    status.textContent = 'Импорт завершён. Добавлено: ' + added + ', обновлено: ' + updated + ', без ID: ' + missingId + ', повторов в Excel: ' + duplicateInFile + ', неоднозначных ID в базе: ' + duplicateInDb + '.';
+                    status.style.color = (missingId || duplicateInFile || duplicateInDb) ? 'var(--warning-color)' : 'var(--success-color)';
+                } catch (error) {
+                    console.error('STM Admin: safe Excel import failed:', error);
+                    status.textContent = 'Импорт остановлен после ' + written + ' записей. Повторный запуск безопасен: поиск идёт по ID_Системы. Ошибка: ' + (error && error.message ? error.message : 'неизвестная ошибка');
+                    status.style.color = 'var(--danger-color)';
+                } finally { e.target.value = ''; }
             };
+            reader.onerror = function() { status.textContent = 'Не удалось прочитать Excel-файл.'; status.style.color = 'var(--danger-color)'; e.target.value = ''; };
             reader.readAsArrayBuffer(file);
         }
-
         function exportToExcel() {
             if (dbList.length === 0) return alert("Нет данных");
             const headers = ['ID_Системы', 'Монтажник', 'Объект', 'Город/район', 'Адрес', 'Потребитель', 'Должность', 'Мощн.', 'Паспорт', 'Модель', '№', 'Дата поверки', 'Направл.', 'SIM', 'Ст. модель', 'Ст. №', 'Ст. показ.', 'Пломба', 'Расположение', 'ЛС', 'GPRS', 'Комментарий', 'Дата', 'Время'];
@@ -2541,5 +2598,6 @@
 
         initResizers();
     </script>
+    <script src="./folder-migration.js"></script>
 </body>
 </html>
