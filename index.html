@@ -2569,13 +2569,15 @@
             
             const blocks = splitIntoRecords(text);
             const extracted = blocks.map(extractRecord).filter(Boolean);
-            const reportKey = rec => [String(rec.serial || '').replace(/\s+/g, ''), String(rec.date || '').trim()].join('|');
-            const existingReports = new Set(dbList.map(reportKey));
+            const reportKey = rec => JSON.stringify(Object.keys(rec).sort().map(field =>
+                [field, String(rec[field] == null ? '' : rec[field]).trim()]
+            ));
+            const existingReports = new Set(getActiveRecords().map(reportKey));
             let imported = 0;
             const unique = extracted.filter(rec => {
                 const key = reportKey(rec);
-                if (rec.serial && existingReports.has(key)) return false;
-                if (rec.serial) existingReports.add(key);
+                if (existingReports.has(key)) return false;
+                existingReports.add(key);
                 return true;
             });
 
