@@ -2080,32 +2080,40 @@
 
                 const contentDisposition = buildArchiveContentDisposition(filename);
                 const customMetadata = Object.assign({}, metadata.customMetadata || {}, { archiveName: filename });
-                await fileRef.updateMetadata({
-                    contentDisposition: contentDisposition,
-                    customMetadata: customMetadata
-                });
-                await dbRef.child(recordId).update({
-                    archiveName: filename,
-                    archiveRenameStatus: 'synced',
-                    archiveRenamedAt: Date.now(),
-                    archiveRenameError: null
-                });
 
-                // Атрибут download часто игнорируется браузером для Firebase URL
-                // другого домена. Скачиваем Blob и задаём имя локальной ссылке.
+                // Обновление метаданных нужно для корректного имени файла в браузере.
+                // Но ошибка записи метаданных не должна блокировать скачивание самого ZIP.
+                try {
+                    await fileRef.updateMetadata({
+                        contentDisposition: contentDisposition,
+                        customMetadata: customMetadata
+                    });
+                    await dbRef.child(recordId).update({
+                        archiveName: filename,
+                        archiveRenameStatus: 'synced',
+                        archiveRenamedAt: Date.now(),
+                        archiveRenameError: null
+                    });
+                } catch (metadataError) {
+                    console.warn('STM Admin: не удалось обновить имя ZIP в метаданных; скачивание продолжится:', metadataError);
+                    await dbRef.child(recordId).update({
+                        archiveName: filename,
+                        archiveRenameStatus: 'pending',
+                        archiveRenameError: String(metadataError && metadataError.message || metadataError)
+                    }).catch(() => {});
+                }
+
+                // Не используем fetch/Blob: запрос fetch к Firebase Storage может
+                // блокироваться CORS. Прямая ссылка позволяет браузеру скачать ZIP,
+                // а имя файла берётся из contentDisposition объекта Storage.
                 const downloadUrl = await fileRef.getDownloadURL();
-                const response = await fetch(downloadUrl, { cache: 'no-store' });
-                if (!response.ok) throw new Error('Firebase Storage вернул ошибку загрузки: HTTP ' + response.status);
-                const blob = await response.blob();
-                const objectUrl = URL.createObjectURL(blob);
                 const link = document.createElement('a');
-                link.href = objectUrl;
+                link.href = downloadUrl;
                 link.download = filename;
                 link.rel = 'noopener noreferrer';
                 document.body.appendChild(link);
                 link.click();
                 link.remove();
-                setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
             } catch (error) {
                 console.error('STM Admin: ZIP download failed:', error);
                 alert('Не удалось скачать ZIP: ' + (error && error.message ? error.message : 'неизвестная ошибка'));
