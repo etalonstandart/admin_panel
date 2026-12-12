@@ -1710,7 +1710,6 @@
             const reportId = String(record.reportId || '').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
             if (!reportId) return alert('У этой записи нет идентификатора ZIP-архива.');
 
-            const originalText = button ? button.textContent : '';
             if (button) { button.disabled = true; button.textContent = 'Поиск…'; }
 
             try {
@@ -1739,31 +1738,46 @@
                     throw new Error('ZIP ещё не появился в Storage или для этой записи не создавался облачный архив.');
                 }
 
-                const downloadUrl = await fileRef.getDownloadURL();
+                // Для старых ZIP обновляем HTTP Content-Disposition на имя,
+                // которое было присвоено архиву на телефоне при сохранении.
                 const storedName = fileMetadata && fileMetadata.customMetadata && fileMetadata.customMetadata.archiveName;
                 const fallbackName = (record.serial || reportId) + '_' + (record.date || '').replace(/[^0-9.]/g, '_');
                 let filename = String(storedName || fallbackName || reportId).split(/[\\/]/).pop();
-                filename = filename.replace(/[<>:"|?*\\]/g, '_');
+                filename = filename.replace(/[<>:"|?*\\\r\n]/g, '_');
                 if (!/\.zip$/i.test(filename)) filename += '.zip';
 
-                // Открываем URL Firebase Storage напрямую: так браузер скачивает ZIP,
-                // не загружая весь архив в память JavaScript.
+                const asciiFilename = filename
+                    .replace(/[\r\n]/g, '_')
+                    .replace(/["\\;]/g, '_')
+                    .replace(/[^\x20-\x7E]/g, '_') || 'report.zip';
+                const encodedFilename = encodeURIComponent(filename)
+                    .replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
+                const contentDisposition = 'attachment; filename="' + asciiFilename +
+                    '"; filename*=UTF-8\'\'' + encodedFilename;
+
+                if (fileMetadata.contentDisposition !== contentDisposition) {
+                    fileMetadata = await fileRef.updateMetadata({
+                        contentDisposition: contentDisposition
+                    });
+                }
+
+                const downloadUrl = await fileRef.getDownloadURL();
                 const link = document.createElement('a');
                 link.href = downloadUrl;
-                link.target = '_blank';
-                link.rel = 'noopener noreferrer';
                 link.download = filename;
+                link.rel = 'noopener noreferrer';
                 document.body.appendChild(link);
                 link.click();
                 link.remove();
-                if (button) button.textContent = 'Открыт';
             } catch (error) {
                 console.error('STM Admin: ZIP download failed:', error);
                 const message = error && error.message ? error.message : 'Неизвестная ошибка';
                 alert('Не удалось скачать ZIP: ' + message);
-                if (button) button.textContent = originalText || 'ZIP ↓';
             } finally {
-                if (button) button.disabled = false;
+                if (button) {
+                    button.disabled = false;
+                    button.textContent = 'ZIP ↓';
+                }
             }
         }
 
