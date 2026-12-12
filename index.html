@@ -1334,7 +1334,7 @@
                 }
                 if (currentGroup.length > 1) {
                     for (let k = 1; k < currentGroup.length; k++) { duplicates.push(currentGroup[k].id); }
-                    groups.push({ original: currentGroup[0], totalCount: currentGroup.length, duplicatesCount: currentGroup.length - 1 });
+                    groups.push({ original: currentGroup[0], candidates: currentGroup.slice(1), totalCount: currentGroup.length, duplicatesCount: currentGroup.length - 1 });
                 }
             }
 
