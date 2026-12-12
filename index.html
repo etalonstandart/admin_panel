@@ -718,15 +718,8 @@
                 <button class="modal-close" onclick="closeFoldersImportModal()">&times;</button>
             </div>
             <div class="modal-body">
-                <div style="background:#eff6ff; border:1px solid #bfdbfe; border-radius:10px; padding:12px; margin-bottom:12px; color:#1e3a8a; line-height:1.5;">
-                    <b>Заводской номер берётся только из названия папки.</b>
-                    Например: <b>15226091356_2026-10-04</b> — номер <b>15226091356</b>, дата папки <b>04.10.2026</b>.
-                </div>
-                <div style="background:#fff7ed; border:1px solid #fed7aa; border-radius:10px; padding:12px; margin-bottom:12px; color:#9a3412; line-height:1.5;">
-                    <b>Важно:</b> содержимое <b>report_info.txt</b> не читается для поиска и сопоставления, потому что в нём могут оставаться ошибки монтажников. Файл будет включён в ZIP без изменений. Для сопоставления используются номер и дата из названия папки и исправленные диспетчером данные таблицы.
-                </div>
-                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px; margin-bottom:14px; color:#334155; line-height:1.5;">
-                    Сначала импортируйте Excel через кнопку «Импорт из Excel». Затем выберите на компьютере родительскую папку, внутри которой находятся папки отчётов. Сначала выполняется только проверка. Запись в базу и загрузка ZIP начнутся только после отдельного нажатия «Начать перенос».
+                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:10px 12px; margin-bottom:14px; color:#334155; line-height:1.45;">
+                    Сначала импортируйте Excel и выберите родительскую папку: сопоставление выполняется по заводскому номеру и дате из названия папки, а ZIP загружается только после нажатия «Начать перенос».
                 </div>
                 <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:12px;">
                     <label class="btn btn-primary" style="display:inline-flex; cursor:pointer;">
@@ -2359,14 +2352,17 @@
             status.style.color = 'var(--text-primary)';
             const reader = new FileReader();
             reader.onload = async function(evt) {
-                let written = 0, added = 0, updated = 0, missingId = 0, duplicateInFile = 0, duplicateInDb = 0;
+                let written = 0, added = 0, updated = 0, missingId = 0, duplicateInFile = 0, duplicateInDb = 0, unknownStmId = 0, identifierConflict = 0, trashedRows = 0;
                 try {
                     const workbook = XLSX.read(evt.target.result, { type: 'array' });
                     const sheetName = workbook.SheetNames[0];
                     if (!sheetName) throw new Error('В Excel не найден лист с данными.');
                     const rows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: '', raw: false });
                     if (!rows.length) throw new Error('В Excel нет строк с данными.');
-                    if (!Object.prototype.hasOwnProperty.call(rows[0], 'ID_Системы')) throw new Error('Не найден обязательный столбец ID_Системы. База не изменена.');
+                    if (!Object.prototype.hasOwnProperty.call(rows[0], 'ID_Системы') &&
+                        !Object.prototype.hasOwnProperty.call(rows[0], 'STM_ID')) {
+                        throw new Error('Не найдены столбцы STM_ID или ID_Системы. База не изменена.');
+                    }
                     const excelMap = {
                         'Монтажник':'installer','Объект':'objectName','Город/район':'city','Город':'city','Адрес':'address',
                         'Потребитель':'consumer','Должность':'position','Мощн.':'totalPower','Модель':'model','№':'serial',
@@ -2375,24 +2371,48 @@
                         'ЛС':'ls','GPRS':'gps','Комментарий':'comment'
                     };
                     const snapshot = await dbRef.once('value');
-                    const existing = new Map();
-                    const duplicateIds = new Set();
+                    const byStmId = new Map();
+                    const byLegacyId = new Map();
+                    const duplicateLegacyIds = new Set();
                     snapshot.forEach(child => {
                         const value = child.val() || {};
-                        const id = String(value.legacyId || '').trim();
-                        if (!id) return;
-                        if (existing.has(id)) duplicateIds.add(id); else existing.set(id, child.key);
+                        byStmId.set(String(child.key), { id: child.key, value });
+                        const legacyId = String(value.legacyId || '').trim();
+                        if (!legacyId) return;
+                        if (byLegacyId.has(legacyId)) duplicateLegacyIds.add(legacyId);
+                        else byLegacyId.set(legacyId, { id: child.key, value });
                     });
-                    const seen = new Set();
+                    const seenRows = new Set();
                     const operations = [];
                     rows.forEach(row => {
+                        let stmId = String(row['STM_ID'] == null ? '' : row['STM_ID']).trim();
                         let legacyId = String(row['ID_Системы'] == null ? '' : row['ID_Системы']).trim();
                         if (/^\d+\.0$/.test(legacyId)) legacyId = legacyId.slice(0, -2);
-                        if (!legacyId) { missingId++; return; }
-                        if (seen.has(legacyId)) { duplicateInFile++; return; }
-                        seen.add(legacyId);
-                        if (duplicateIds.has(legacyId)) { duplicateInDb++; return; }
-                        const data = { legacyId: legacyId, migrationSource: 'legacy-excel' };
+                        const rowKey = stmId ? 'stm:' + stmId : (legacyId ? 'legacy:' + legacyId : '');
+                        if (!rowKey) { missingId++; return; }
+                        if (seenRows.has(rowKey)) { duplicateInFile++; return; }
+                        seenRows.add(rowKey);
+
+                        let match = null;
+                        if (stmId) {
+                            match = byStmId.get(stmId) || null;
+                            if (!match) { unknownStmId++; return; }
+                            const storedLegacyId = String(match.value.legacyId || '').trim();
+                            if (legacyId && storedLegacyId && legacyId !== storedLegacyId) {
+                                identifierConflict++;
+                                return;
+                            }
+                        } else {
+                            if (duplicateLegacyIds.has(legacyId)) { duplicateInDb++; return; }
+                            match = byLegacyId.get(legacyId) || null;
+                        }
+
+                        if (match && match.value.deletedAt) { trashedRows++; return; }
+                        if (!match && stmId) { unknownStmId++; return; }
+                        if (!match && !legacyId) { missingId++; return; }
+
+                        const data = { migrationSource: 'legacy-excel' };
+                        if (legacyId) data.legacyId = legacyId;
                         if (Object.prototype.hasOwnProperty.call(row, 'Паспорт')) {
                             const v = String(row['Паспорт']).toLowerCase().trim();
                             data.passport = (v === 'да' || v === '1' || v === 'true' || v === '+');
@@ -2409,18 +2429,22 @@
                             if (date === '-') date = ''; if (time === '-') time = '';
                             data.date = date ? (time ? date + ', ' + time : date) : '';
                         }
-                        const existingId = existing.get(legacyId);
-                        if (existingId) { operations.push({ type:'update', id:existingId, data:data }); updated++; }
-                        else {
+                        if (match) {
+                            operations.push({ type:'update', id:match.id, data:data });
+                            updated++;
+                        } else {
                             const newId = dbRef.push().key;
                             data.timestamp = Date.now();
                             operations.push({ type:'create', id:newId, data:data });
-                            existing.set(legacyId, newId);
+                            byStmId.set(newId, { id:newId, value:data });
+                            byLegacyId.set(legacyId, { id:newId, value:data });
                             added++;
                         }
                     });
                     if (!operations.length) {
-                        status.textContent = 'Нет записей для импорта. Без ID: ' + missingId + ', повторов в Excel: ' + duplicateInFile + ', неоднозначных ID в базе: ' + duplicateInDb + '.';
+                        status.textContent = 'Нет записей для импорта. Без ID: ' + missingId + ', повторов в Excel: ' + duplicateInFile +
+                            ', неоднозначных ID в базе: ' + duplicateInDb + ', неизвестных STM_ID: ' + unknownStmId +
+                            ', конфликтов идентификаторов: ' + identifierConflict + ', записей в корзине: ' + trashedRows + '.';
                         status.style.color = 'var(--warning-color)';
                         return;
                     }
@@ -2434,13 +2458,19 @@
                         });
                         await dbRef.update(updates);
                         written += batch.length;
-                        status.textContent = 'Импорт Excel: обработано ' + written + ' из ' + operations.length + '. Добавлено: ' + added + ', обновлено по ID_Системы: ' + updated + '.';
+                        status.textContent = 'Импорт Excel: обработано ' + written + ' из ' + operations.length +
+                            '. Добавлено: ' + added + ', обновлено: ' + updated + '.';
                     }
-                    status.textContent = 'Импорт завершён. Добавлено: ' + added + ', обновлено: ' + updated + ', без ID: ' + missingId + ', повторов в Excel: ' + duplicateInFile + ', неоднозначных ID в базе: ' + duplicateInDb + '.';
-                    status.style.color = (missingId || duplicateInFile || duplicateInDb) ? 'var(--warning-color)' : 'var(--success-color)';
+                    status.textContent = 'Импорт завершён. Добавлено: ' + added + ', обновлено: ' + updated +
+                        ', без ID: ' + missingId + ', повторов в Excel: ' + duplicateInFile +
+                        ', неоднозначных ID в базе: ' + duplicateInDb + ', неизвестных STM_ID: ' + unknownStmId +
+                        ', конфликтов идентификаторов: ' + identifierConflict + ', записей в корзине: ' + trashedRows + '.';
+                    status.style.color = (missingId || duplicateInFile || duplicateInDb || unknownStmId || identifierConflict || trashedRows)
+                        ? 'var(--warning-color)' : 'var(--success-color)';
                 } catch (error) {
                     console.error('STM Admin: safe Excel import failed:', error);
-                    status.textContent = 'Импорт остановлен после ' + written + ' записей. Повторный запуск безопасен: поиск идёт по ID_Системы. Ошибка: ' + (error && error.message ? error.message : 'неизвестная ошибка');
+                    status.textContent = 'Импорт остановлен после ' + written + ' записей. Повторный запуск безопасен: поиск выполняется по STM_ID или ID_Системы. Ошибка: ' +
+                        (error && error.message ? error.message : 'неизвестная ошибка');
                     status.style.color = 'var(--danger-color)';
                 } finally { e.target.value = ''; }
             };
@@ -2448,16 +2478,17 @@
             reader.readAsArrayBuffer(file);
         }
         function exportToExcel() {
-            if (dbList.length === 0) return alert("Нет данных");
-            const headers = ['ID_Системы', 'Монтажник', 'Объект', 'Город/район', 'Адрес', 'Потребитель', 'Должность', 'Мощн.', 'Паспорт', 'Модель', '№', 'Дата поверки', 'Направл.', 'SIM', 'Ст. модель', 'Ст. №', 'Ст. показ.', 'Пломба', 'Расположение', 'ЛС', 'GPRS', 'Комментарий', 'Дата', 'Время'];
+            const exportRecords = dbList.filter(item => !item.deletedAt);
+            if (exportRecords.length === 0) return alert("Нет активных данных");
+            const headers = ['STM_ID', 'ID_Системы', 'Монтажник', 'Объект', 'Город/район', 'Адрес', 'Потребитель', 'Должность', 'Мощн.', 'Паспорт', 'Модель', '№', 'Дата поверки', 'Направл.', 'SIM', 'Ст. модель', 'Ст. №', 'Ст. показ.', 'Пломба', 'Расположение', 'ЛС', 'GPRS', 'Комментарий', 'Дата', 'Время'];
             let data = [headers];
             
-            dbList.forEach(item => {
+            exportRecords.forEach(item => {
                 let datePart = ''; let timePart = '';
                 if (item.date) { let parts = item.date.split(','); datePart = parts[0] ? parts[0].trim() : ''; timePart = parts[1] ? parts[1].trim() : ''; }
                 
                 data.push([
-                    item.legacyId || '', item.installer || '', item.objectName || '', item.city || '', item.address || '', item.consumer || '', item.position || '',
+                    item.id || '', item.legacyId || '', item.installer || '', item.objectName || '', item.city || '', item.address || '', item.consumer || '', item.position || '',
                     item.totalPower || '', item.passport ? 'Да' : 'Нет', item.model || '', item.serial || '', item.verificationDate || '', item.newGasDirection || '',
                     item.simCardNumber || '', item.oldMeterModel || '', item.oldMeterSerial || '', item.oldMeterReadings || '', item.controllerSeal || '', item.uirgLocation || '',
                     item.ls || '', item.gps || '', item.comment || '', datePart, timePart
