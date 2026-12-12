@@ -1159,22 +1159,22 @@
             const serial = String(record.serial || '').trim().replace(/[^a-zа-яё0-9-]/gi, '_').slice(0, 40);
             let date = String(record.date || '').split(',')[0].trim();
             if (!date && record.legacyFolderName) {
-                const match = String(record.legacyFolderName).match(/(\\d{1,2}\\.\\d{1,2}\\.\\d{4}|\\d{4}-\\d{1,2}-\\d{1,2})/);
+                const match = String(record.legacyFolderName).match(/(\d{1,2}\.\d{1,2}\.\d{4}|\d{4}-\d{1,2}-\d{1,2})/);
                 if (match) date = match[1];
             }
-            const dateMatch = date.match(/^(\\d{1,2})\\.(\\d{1,2})\\.(\\d{4})$/);
+            const dateMatch = date.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})$/);
             if (dateMatch) date = dateMatch[1].padStart(2, '0') + '.' + dateMatch[2].padStart(2, '0') + '.' + dateMatch[3];
-            const isoMatch = date.match(/^(\\d{4})-(\\d{1,2})-(\\d{1,2})$/);
+            const isoMatch = date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
             if (isoMatch) date = isoMatch[3].padStart(2, '0') + '.' + isoMatch[2].padStart(2, '0') + '.' + isoMatch[1];
             if (!serial || !date) return '';
             return serial + '_' + date + '.zip';
         }
 
         function buildArchiveContentDisposition(filename) {
-            const safe = String(filename || 'report.zip').split(/[\\\\/]/).pop();
-            const ascii = safe.replace(/[\\r\\n]/g, '_').replace(/["\\\\;]/g, '_').replace(/[^\\x20-\\x7E]/g, '_') || 'report.zip';
+            const safe = String(filename || 'report.zip').split(/[\\/]/).pop();
+            const ascii = safe.replace(/[\r\n]/g, '_').replace(/["\\;]/g, '_').replace(/[^\x20-\x7E]/g, '_') || 'report.zip';
             const encoded = encodeURIComponent(safe).replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
-            return 'attachment; filename="' + ascii + '"; filename*=UTF-8\\'\\'' + encoded;
+            return "attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" + encoded;
         }
 
         async function syncArchiveDisplayName(recordId, mergedRecord) {
