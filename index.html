@@ -522,8 +522,9 @@
                     <button class="btn btn-outline btn-small" id="btnFilterAnomalies" onclick="toggleOnlyAnomaliesFilter()" title="Показать записи с пустыми или некорректными значениями">❓ Только аномалии</button>
                     
                     <div style="display:inline-flex; gap:6px;">
-                        <button class="btn btn-danger btn-small" onclick="deleteSelectedRecords()" title="Удалить выбранные галочками строки">Удалить выбранные</button>
-                        <button class="btn btn-danger btn-small" onclick="findExactDuplicatesAndPrompt()" title="Удалить полные копии записей (без учета времени отчета)">🗑 Удалить дубли</button>
+                        <button class="btn btn-danger btn-small" onclick="deleteSelectedRecords()" title="Переместить выбранные строки в корзину">В корзину</button>
+                        <button class="btn btn-outline btn-small" onclick="openTrashModal()" id="btnOpenTrash">Корзина</button>
+                        <button class="btn btn-outline btn-small" onclick="findExactDuplicatesAndPrompt()" title="Найти совпадающие записи для проверки">Проверить совпадения</button>
                     </div>
                 </div>
                 
@@ -588,15 +589,33 @@
 
     <!-- Модальное окно подтверждения удаления точных дубликатов -->
     <div class="modal-overlay" id="exactDuplicatesModal">
-        <div class="modal" style="max-width: 650px;">
+        <div class="modal" style="max-width: 700px;">
             <div class="modal-header">
-                <span>Удаление полных дубликатов</span>
+                <span>Проверка совпадающих записей</span>
                 <button class="modal-close" onclick="closeModal('exactDuplicatesModal')">&times;</button>
             </div>
             <div class="modal-body" id="exactDuplicatesBody"></div>
             <div class="modal-footer">
-                <button class="btn btn-outline" onclick="closeModal('exactDuplicatesModal')">Отмена</button>
-                <button class="btn btn-danger" id="btnConfirmDeleteDuplicates" onclick="executeDeleteDuplicates()">Подтвердить и удалить</button>
+                <button class="btn btn-outline" onclick="closeModal('exactDuplicatesModal')">Закрыть</button>
+                <button class="btn btn-warning" id="btnConfirmDeleteDuplicates" onclick="executeDeleteDuplicates()">Переместить найденные записи в корзину</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal-overlay" id="trashModal">
+        <div class="modal" style="max-width: 850px; max-height: 90vh; overflow-y: auto;">
+            <div class="modal-header">
+                <span>Корзина записей</span>
+                <button class="modal-close" onclick="closeModal('trashModal')">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p style="margin:0 0 12px;color:var(--text-secondary);font-size:.88rem;">
+                    Записи в корзине скрыты из основной таблицы. Привязанные ZIP сохраняются. Архив удаляется только при окончательном удалении записи и только если он не используется другой записью.
+                </p>
+                <div id="trashRecordsList"></div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-outline" onclick="closeModal('trashModal')">Закрыть</button>
             </div>
         </div>
     </div>
@@ -1081,6 +1100,144 @@
         let pendingDuplicatesToDelete = [];
         let lastCheckedCheckbox = null;
 
+        function getActiveRecords() {
+            return dbList.filter(item => !item.deletedAt);
+        }
+
+        function updateTrashButton() {
+            const button = document.getElementById('btnOpenTrash');
+            if (!button) return;
+            const count = dbList.filter(item => Boolean(item.deletedAt)).length;
+            button.textContent = count ? 'Корзина (' + count + ')' : 'Корзина';
+        }
+
+        async function moveRecordsToTrash(ids, reason) {
+            const uniqueIds = Array.from(new Set((ids || []).map(String))).filter(Boolean);
+            if (!uniqueIds.length) return 0;
+            const now = Date.now();
+            const updates = {};
+            uniqueIds.forEach(id => {
+                const record = dbList.find(item => item.id === id);
+                if (!record || record.deletedAt) return;
+                updates[id + '/deletedAt'] = now;
+                updates[id + '/deletedBy'] = auth.currentUser ? auth.currentUser.uid : 'admin';
+                updates[id + '/deleteReason'] = reason || 'Удалено из административной панели';
+                updates[id + '/deletedArchivePath'] = record.storagePath || '';
+            });
+            if (!Object.keys(updates).length) return 0;
+            await dbRef.update(updates);
+            return Object.keys(updates).filter(key => key.endsWith('/deletedAt')).length;
+        }
+
+        async function findArchiveForRecord(record) {
+            const paths = [];
+            if (record.storagePath) {
+                const path = String(record.storagePath).replace(/^\\/+/, '');
+                if (!path.startsWith('reports/') || path.split('/').includes('..')) {
+                    throw new Error('В записи указан недопустимый путь к ZIP. Запись и архив сохранены.');
+                }
+                paths.push(path);
+            } else if (record.reportId) {
+                const safeId = String(record.reportId).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
+                paths.push('reports/commerce/' + safeId + '.zip', 'reports/population/' + safeId + '.zip');
+            }
+            for (const path of paths) {
+                const ref = storage.ref().child(path);
+                try {
+                    const metadata = await ref.getMetadata();
+                    return { ref, metadata, path };
+                } catch (error) {
+                    if (error && error.code === 'storage/object-not-found') continue;
+                    throw error;
+                }
+            }
+            return null;
+        }
+
+        function isArchiveUsedByAnotherRecord(record, archivePath) {
+            return dbList.some(other => {
+                if (!other || other.id === record.id) return false;
+                if (other.storagePath && String(other.storagePath).replace(/^\\/+/, '') === archivePath) return true;
+                return Boolean(record.reportId && other.reportId && String(other.reportId) === String(record.reportId));
+            });
+        }
+
+        function renderTrashModal() {
+            const container = document.getElementById('trashRecordsList');
+            const records = dbList.filter(item => item.deletedAt).sort((a, b) => Number(b.deletedAt) - Number(a.deletedAt));
+            updateTrashButton();
+            if (!records.length) {
+                container.innerHTML = '<div style="padding:24px;text-align:center;color:var(--text-muted);">Корзина пуста.</div>';
+                return;
+            }
+            container.innerHTML = records.map(record => {
+                const archiveLabel = record.archiveName || record.storagePath || (record.reportId ? 'Архив PWA: ' + record.reportId : 'ZIP не привязан');
+                const deletedDate = new Date(Number(record.deletedAt)).toLocaleString('ru-RU');
+                return '<div style="border:1px solid var(--border-color);border-radius:10px;padding:12px;margin-bottom:9px;">' +
+                    '<div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;">' +
+                    '<div style="min-width:220px;flex:1;"><b>' + escapeHTML(record.objectName || 'Без названия') + '</b>' +
+                    '<div style="font-size:.84rem;color:var(--text-secondary);margin-top:4px;">' +
+                    escapeHTML(record.serial || 'Без номера') + ' · ' + escapeHTML(record.date || 'Без даты') + '</div>' +
+                    '<div style="font-size:.8rem;color:var(--text-secondary);margin-top:4px;">Архив: ' + escapeHTML(archiveLabel) + '</div>' +
+                    '<div style="font-size:.76rem;color:var(--text-muted);margin-top:4px;">В корзине с ' + escapeHTML(deletedDate) + '</div></div>' +
+                    '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">' +
+                    '<button class="btn btn-outline btn-small" onclick="editRecord(\'' + escapeHTML(record.id) + '\');closeModal(\'trashModal\')">Открыть</button>' +
+                    '<button class="btn btn-success btn-small" onclick="restoreTrashedRecord(\'' + escapeHTML(record.id) + '\')">Восстановить</button>' +
+                    '<button class="btn btn-danger btn-small" onclick="permanentlyDeleteTrashedRecord(\'' + escapeHTML(record.id) + '\')">Удалить окончательно</button>' +
+                    '</div></div></div>';
+            }).join('');
+        }
+
+        function openTrashModal() {
+            if (isInlineEditing) return alert('Сначала завершите групповую правку.');
+            renderTrashModal();
+            openModal('trashModal');
+        }
+
+        async function restoreTrashedRecord(id) {
+            const record = dbList.find(item => item.id === id && item.deletedAt);
+            if (!record) return alert('Запись уже отсутствует в корзине.');
+            if (!confirm('Восстановить запись и вернуть её в основную таблицу?')) return;
+            try {
+                await dbRef.child(id).update({
+                    deletedAt: null, deletedBy: null, deleteReason: null, deletedArchivePath: null,
+                    purgeStatus: null, purgeError: null
+                });
+                renderTrashModal();
+            } catch (error) {
+                alert('Не удалось восстановить запись: ' + (error.message || error));
+            }
+        }
+
+        async function permanentlyDeleteTrashedRecord(id) {
+            const record = dbList.find(item => item.id === id && item.deletedAt);
+            if (!record) return alert('Запись уже отсутствует в корзине.');
+            const archiveLabel = record.archiveName || record.storagePath || record.reportId || 'без ZIP';
+            if (!confirm('Окончательно удалить запись «' + (record.objectName || record.serial || id) +
+                '»? Привязанный архив (' + archiveLabel + ') будет удалён только если не используется другой записью. Действие необратимо.')) return;
+            try {
+                await dbRef.child(id).update({ purgeStatus: 'in-progress', purgeStartedAt: Date.now(), purgeError: null });
+                const archive = await findArchiveForRecord(record);
+                let sharedArchive = false;
+                if (archive) {
+                    const metadataOwner = archive.metadata && archive.metadata.customMetadata && archive.metadata.customMetadata.recordId;
+                    if (metadataOwner && String(metadataOwner) !== String(record.id)) {
+                        throw new Error('ZIP по указанному пути принадлежит другой записи. Удаление остановлено; архив и запись сохранены в корзине.');
+                    }
+                    sharedArchive = isArchiveUsedByAnotherRecord(record, archive.path);
+                    if (!sharedArchive) await archive.ref.delete();
+                }
+                await dbRef.child(id).remove();
+                renderTrashModal();
+                alert('Запись окончательно удалена.' + (sharedArchive
+                    ? ' Общий архив сохранён, поскольку он используется другой записью.' : ''));
+            } catch (error) {
+                await dbRef.child(id).update({ purgeStatus: 'error', purgeError: String(error && error.message || error) }).catch(() => {});
+                alert('Не удалось окончательно удалить запись. Она осталась в корзине. Причина: ' + (error.message || error));
+                renderTrashModal();
+            }
+        }
+
         function areRecordsIdenticalExceptDate(r1, r2) {
             const fieldsToCompare = [
                 'installer', 'objectName', 'city', 'address', 'consumer',
@@ -1103,19 +1260,20 @@
         }
 
         function findExactDuplicatesAndPrompt() {
-            if (!Array.isArray(dbList) || dbList.length === 0) return alert('База пуста.');
+            const activeRecords = getActiveRecords();
+            if (!activeRecords.length) return alert('Нет активных записей.');
             const duplicates = [];
             const visited = new Set();
             const groups = [];
 
-            for (let i = 0; i < dbList.length; i++) {
-                if (visited.has(dbList[i].id)) continue;
-                const currentGroup = [dbList[i]];
-                for (let j = i + 1; j < dbList.length; j++) {
-                    if (visited.has(dbList[j].id)) continue;
-                    if (areRecordsIdenticalExceptDate(dbList[i], dbList[j])) {
-                        currentGroup.push(dbList[j]);
-                        visited.add(dbList[j].id);
+            for (let i = 0; i < activeRecords.length; i++) {
+                if (visited.has(activeRecords[i].id)) continue;
+                const currentGroup = [activeRecords[i]];
+                for (let j = i + 1; j < activeRecords.length; j++) {
+                    if (visited.has(activeRecords[j].id)) continue;
+                    if (areRecordsIdenticalExceptDate(activeRecords[i], activeRecords[j])) {
+                        currentGroup.push(activeRecords[j]);
+                        visited.add(activeRecords[j].id);
                     }
                 }
                 if (currentGroup.length > 1) {
@@ -1130,8 +1288,8 @@
             const body = document.getElementById('exactDuplicatesBody');
             let html = `
                 <p style="margin-bottom: 12px; font-size: 0.95rem; color: var(--text-primary);">
-                    Найдено полных дубликатов: <b style="color: var(--danger-color); font-size: 1.1rem;">${duplicates.length} шт.</b><br>
-                    <span style="font-size:0.85rem; color:var(--text-secondary);">Оригинальные записи будут сохранены, а копии удалены.</span>
+                    Найдено совпадающих записей для проверки: <b style="color: var(--warning-color); font-size: 1.1rem;">${duplicates.length} шт.</b><br>
+                    <span style="font-size:0.85rem; color:var(--text-secondary);">Автоматического удаления нет. При подтверждении кандидаты переместятся в корзину, а ZIP останутся сохранёнными.</span>
                 </p>
                 <div style="max-height: 340px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: 8px; padding: 8px; background: #f8fafc;">
             `;
@@ -1154,38 +1312,37 @@
             openModal('exactDuplicatesModal');
         }
 
-        function executeDeleteDuplicates() {
+        async function executeDeleteDuplicates() {
             if (!pendingDuplicatesToDelete || pendingDuplicatesToDelete.length === 0) return closeModal('exactDuplicatesModal');
-            const updates = {};
-            pendingDuplicatesToDelete.forEach(id => { updates[id] = null; });
-            const count = pendingDuplicatesToDelete.length;
             const btn = document.getElementById('btnConfirmDeleteDuplicates');
-            btn.disabled = true; btn.innerText = 'Удаление...';
-
-            dbRef.update(updates).then(() => {
-                btn.disabled = false; btn.innerText = 'Подтвердить и удалить';
+            btn.disabled = true; btn.innerText = 'Перемещение...';
+            try {
+                const count = await moveRecordsToTrash(pendingDuplicatesToDelete, 'Совпадение найдено проверкой полных данных');
                 closeModal('exactDuplicatesModal');
                 pendingDuplicatesToDelete = [];
-                alert(`Успешно удалено полных дубликатов: ${count} шт.`);
-            }).catch(err => {
-                btn.disabled = false; btn.innerText = 'Подтвердить и удалить';
-                alert('Ошибка при удалении: ' + err.message);
-            });
+                alert('В корзину перемещено записей: ' + count + '. ZIP-архивы сохранены до окончательного удаления.');
+            } catch (err) {
+                alert('Не удалось переместить записи в корзину: ' + err.message);
+            } finally {
+                btn.disabled = false; btn.innerText = 'Переместить найденные записи в корзину';
+            }
         }
 
-        function deleteSelectedRecords() {
+        async function deleteSelectedRecords() {
             const checkboxes = document.querySelectorAll('.row-checkbox:checked');
-            if (checkboxes.length === 0) return alert('Выберите хотя бы одну запись для удаления.');
-            if (!confirm(`Вы действительно хотите безвозвратно удалить выбранные записи (${checkboxes.length} шт.)?`)) return;
-
-            const updates = {};
-            checkboxes.forEach(cb => { updates[cb.value] = null; });
-            dbRef.update(updates).then(() => {
-                alert(`Удалено записей: ${checkboxes.length} шт.`);
+            if (checkboxes.length === 0) return alert('Выберите хотя бы одну запись для перемещения в корзину.');
+            const ids = Array.from(checkboxes).map(cb => cb.value);
+            if (!confirm('Переместить выбранные записи (' + ids.length + ' шт.) в корзину? Привязанные ZIP останутся сохранёнными.')) return;
+            try {
+                const count = await moveRecordsToTrash(ids, 'Групповое удаление из таблицы');
+                alert('В корзину перемещено записей: ' + count + '. Архивы сохранены.');
                 const mainCb = document.getElementById('selectAllCheckbox');
                 if (mainCb) mainCb.checked = false;
                 lastCheckedCheckbox = null;
-            }).catch(err => alert('Ошибка удаления: ' + err.message));
+                updateTrashButton();
+            } catch (err) {
+                alert('Ошибка перемещения в корзину: ' + err.message);
+            }
         }
 
         function handleRowCheckboxClick(event, checkbox) {
@@ -1845,8 +2002,14 @@
             dbRef.child(id).update({ passport: isChecked }).catch(e => alert('Ошибка сохранения: ' + e.message));
         }
         function deleteRecord(id, event) {
-            if (event) event.stopPropagation(); 
-            if (confirm('Вы уверены, что хотите удалить эту запись? Действие необратимо.')) dbRef.child(id).remove();
+            if (event) event.stopPropagation();
+            const record = dbList.find(item => item.id === id);
+            if (!record) return alert('Запись не найдена.');
+            if (confirm('Переместить запись в корзину? Привязанный ZIP будет сохранён.')) {
+                moveRecordsToTrash([id], 'Удаление из строки таблицы')
+                    .then(() => updateTrashButton())
+                    .catch(error => alert('Не удалось переместить запись в корзину: ' + error.message));
+            }
         }
 
         function filterTableDebounced() { clearTimeout(searchDebounceTimer); searchDebounceTimer = setTimeout(renderFullTable, 180); }
@@ -2256,8 +2419,10 @@
 
         function deleteRecordFromEditModal() {
             const id = document.getElementById('e_recordId').value;
-            if (id && confirm('Удалить эту запись?')) {
-                dbRef.child(id).remove().then(() => closeModal('editModal')).catch(e => alert(e.message));
+            if (id && confirm('Переместить эту запись в корзину? Привязанный ZIP будет сохранён.')) {
+                moveRecordsToTrash([id], 'Удаление из окна редактирования')
+                    .then(() => closeModal('editModal'))
+                    .catch(e => alert('Не удалось переместить запись: ' + e.message));
             }
         }
 
@@ -2621,7 +2786,7 @@
             await auth.signOut().catch(error => alert('Ошибка выхода: ' + error.message));
         });
 
-        function renderAll() { renderStats(); renderSummary(); renderFullTable(); renderInventory(); }
+        function renderAll() { updateTrashButton(); renderStats(); renderSummary(); renderFullTable(); renderInventory(); }
 
         document.querySelectorAll('.tab-btn').forEach(b => b.addEventListener('click', () => {
             if(isInlineEditing) return alert('Завершите групповую правку!');
