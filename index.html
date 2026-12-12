@@ -1132,7 +1132,7 @@
         async function findArchiveForRecord(record) {
             const paths = [];
             if (record.storagePath) {
-                const path = String(record.storagePath).replace(/^\\/+/, '');
+                const path = String(record.storagePath).replace(/^\/+/, '');
                 if (!path.startsWith('reports/') || path.split('/').includes('..')) {
                     throw new Error('В записи указан недопустимый путь к ZIP. Запись и архив сохранены.');
                 }
@@ -1157,7 +1157,7 @@
         function isArchiveUsedByAnotherRecord(record, archivePath) {
             return dbList.some(other => {
                 if (!other || other.id === record.id) return false;
-                if (other.storagePath && String(other.storagePath).replace(/^\\/+/, '') === archivePath) return true;
+                if (other.storagePath && String(other.storagePath).replace(/^\/+/, '') === archivePath) return true;
                 return Boolean(record.reportId && other.reportId && String(other.reportId) === String(record.reportId));
             });
         }
@@ -1371,10 +1371,6 @@
             
             let valSerial = (item.serial || '').trim();
             if (valSerial && valSerial !== '-') {
-                if ((serialCounts[valSerial] || 0) > 1) {
-                    errorMessages.push("Дубликат №");
-                    serialError = true;
-                }
                 let mismatchCheck = checkModelSerialMismatch(item, allItems);
                 if (mismatchCheck.error) {
                     errorMessages.push(mismatchCheck.msg.trim());
@@ -1387,10 +1383,6 @@
 
             let valSim = (item.simCardNumber || '').trim();
             if (valSim && valSim !== '-' && valSim.toLowerCase() !== 'нет') {
-                if ((simCounts[valSim] || 0) > 1) {
-                    simError = true;
-                    errorMessages.push(`Дубликат SIM`);
-                }
                 if (!/^89701992\d{10}[a-zA-Z]?$/.test(valSim)) {
                     simError = true;
                     errorMessages.push(`Формат SIM!`);
@@ -1510,9 +1502,10 @@
         function changeRowsLimit(val) { currentRowsLimit = val === 'all' ? 'all' : parseInt(val, 10); renderFullTable(); }
 
         function renderStats() {
+            const activeRecords = getActiveRecords();
             const grid = document.getElementById('statsGrid');
             let serialCounts = {}; let simCounts = {};
-            dbList.forEach(item => {
+            activeRecords.forEach(item => {
                 if (item.serial && item.serial !== '-') serialCounts[item.serial] = (serialCounts[item.serial] || 0) + 1;
                 let sVal = (item.simCardNumber || '').trim();
                 if (sVal && sVal !== '-' && sVal.toLowerCase() !== 'нет') simCounts[sVal] = (simCounts[sVal] || 0) + 1;
@@ -1520,27 +1513,27 @@
             let allItems = getAllItemsFromInventory();
 
             let errorCount = 0; let anomalyCount = 0;
-            dbList.forEach(item => {
+            activeRecords.forEach(item => {
                 let errInfo = evaluateRecordErrors(item, serialCounts, simCounts, allItems);
                 if (errInfo.hasError) errorCount++;
                 if (errInfo.hasAnomaly) anomalyCount++;
             });
 
             const installersCount = {};
-            dbList.forEach(i => { if(i.installer && i.installer.trim() !== '') installersCount[i.installer] = 1; });
+            activeRecords.forEach(i => { if(i.installer && i.installer.trim() !== '') installersCount[i.installer] = 1; });
 
             const now = new Date();
             const todayStr = `${String(now.getDate()).padStart(2, '0')}.${String(now.getMonth() + 1).padStart(2, '0')}.${now.getFullYear()}`;
             
             let todayCount = 0;
-            dbList.forEach(item => {
+            activeRecords.forEach(item => {
                 if (!item.date) return;
                 const recordDateStr = item.date.split(',')[0].trim();
                 if (recordDateStr === todayStr) todayCount++;
             });
 
             grid.innerHTML = `
-                <div class="stat-card"><div class="stat-number">${dbList.length}</div><div class="stat-label">Всего установок</div></div>
+                <div class="stat-card"><div class="stat-number">${activeRecords.length}</div><div class="stat-label">Всего установок</div></div>
                 <div class="stat-card" style="cursor: pointer;" onclick="showTodayDetails()" title="Нажмите для просмотра деталей">
                     <div class="stat-number">${todayCount}</div><div class="stat-label" style="font-weight: 600;">Сегодня</div>
                 </div>
@@ -1589,12 +1582,13 @@
         }
 
         function renderSummary() {
+            const activeRecords = getActiveRecords();
             const tbody = document.getElementById('summaryTableBody');
             const filterMonth = document.getElementById('filterMonth').value;
             const filterDate = document.getElementById('filterDate').value;
             let stats = {};
 
-            dbList.forEach(item => {
+            activeRecords.forEach(item => {
                 if (item.date) {
                     let parts = item.date.split(',')[0].trim().split('.');
                     if (parts.length === 3) {
@@ -2063,13 +2057,14 @@
         }
 
         function renderFullTable() {
+            const activeRecords = getActiveRecords();
             if (isInlineEditing) return; 
             const tbody = document.getElementById('fullTableBody');
             const checkedIds = new Set(Array.from(document.querySelectorAll('.row-checkbox:checked')).map(cb => cb.value));
             const selectAllState = document.getElementById('selectAllCheckbox') ? document.getElementById('selectAllCheckbox').checked : false;
             
             let serialCounts = {}; let simCounts = {};
-            dbList.forEach(item => {
+            activeRecords.forEach(item => {
                 if (item.serial && item.serial !== '-') serialCounts[item.serial] = (serialCounts[item.serial] || 0) + 1;
                 let sVal = (item.simCardNumber || '').trim();
                 if (sVal && sVal !== '-' && sVal.toLowerCase() !== 'нет') simCounts[sVal] = (simCounts[sVal] || 0) + 1;
@@ -2078,7 +2073,7 @@
             let allItems = getAllItemsFromInventory();
             let itemColors = {};
             if (inventoryV2Data) {
-                dbList.forEach(record => {
+                activeRecords.forEach(record => {
                     let queue = findMatchingItemQueue(record, allItems);
                     if (queue && queue.length > 0) itemColors[record.id] = queue[0].itemColor || 'var(--accent-blue)';
                 });
@@ -2087,7 +2082,7 @@
             const searchInput = document.getElementById("searchInput");
             const filterKeyword = searchInput ? searchInput.value.toLowerCase().trim() : '';
 
-            let filteredList = dbList.filter(item => {
+            let filteredList = activeRecords.filter(item => {
                 let errInfo = evaluateRecordErrors(item, serialCounts, simCounts, allItems);
                 if (onlyIssuesFilterActive && !errInfo.hasError) return false;
                 if (onlyAnomaliesFilterActive && !errInfo.hasAnomaly) return false;
@@ -2241,7 +2236,7 @@
                 if (onlyAnomaliesFilterActive || onlyIssuesFilterActive) {
                     limitLabel = 'Сброшен (Фильтр)';
                 }
-                infoBar.innerText = `Найдено: ${totalFound} шт. (На экране: ${displayList.length} | Лимит: ${limitLabel} | Всего: ${dbList.length})`;
+                infoBar.innerText = `Найдено: ${totalFound} шт. (На экране: ${displayList.length} | Лимит: ${limitLabel} | Всего: ${activeRecords.length})`;
             }
         }
 
