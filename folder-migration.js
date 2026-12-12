@@ -166,8 +166,8 @@
                 if (narrowed.length === 1) {
                     const target = narrowed[0];
                     const legacyId = String(target.legacyId || '').trim();
-                    if (!legacyId || legacyIdCounts.get(legacyId) !== 1) {
-                        item.status = 'invalid-legacy-id'; item.reason = 'У записи нет уникального legacyId. Проверьте импорт Excel.';
+                    if (legacyId && legacyIdCounts.get(legacyId) !== 1) {
+                        item.status = 'invalid-legacy-id'; item.reason = 'legacyId повторяется в базе. Проверьте импорт Excel.';
                     } else if (target.storagePath) {
                         item.record = target; item.status = 'already-linked'; item.reason = 'У записи уже указан путь к ZIP. Существующую привязку не меняем.';
                     } else {
@@ -217,7 +217,11 @@
         if (normalizeSerial(record.serial) !== item.serialFromFolder) return alert('Заводской номер записи не совпадает с номером в названии папки. Привязка запрещена.');
         if (item.folderDate && normalizeDate(record.date) !== item.folderDate) return alert('Дата записи не совпадает с датой в названии папки. Выберите строку с правильной датой.');
         const legacyId = String(record.legacyId || '').trim();
-        if (!legacyId) return alert('У выбранной записи нет legacyId. Повторно проверьте импорт Excel.');
+        if (legacyId && legacyFolderPlan.some((other, otherIndex) =>
+            otherIndex !== index && readyItem(other) && other.record &&
+            String(other.record.legacyId || '').trim() === legacyId)) {
+            return alert('Эта запись использует legacyId, уже выбранный для другой папки.');
+        }
         if (record.storagePath) return alert('У выбранной записи уже есть привязанный ZIP.');
         const alreadyUsed = legacyFolderPlan.some((other, otherIndex) => otherIndex !== index && readyItem(other) && other.record && other.record.id === record.id);
         if (alreadyUsed) return alert('Эта запись уже выбрана для другой папки.');
@@ -243,7 +247,8 @@
     async function migrateFolder(item) {
         const record = item.record;
         const legacyId = String(record.legacyId || '').trim();
-        if (!legacyId) throw new Error('У записи отсутствует legacyId.');
+        const migrationIdentity = legacyId ? 'legacy:' + legacyId : 'record:' + String(record.id);
+        if (!record.id) throw new Error('У записи отсутствует уникальный ключ базы данных.');
         const archiveName = item.folderName.replace(/[\\/]/g, '_') + '.zip';
         const storagePath = 'reports/migrated/' + record.id + '.zip';
         const fileRef = storage.ref().child(storagePath);
@@ -252,7 +257,8 @@
         catch (error) { if (!error || error.code !== 'storage/object-not-found') throw error; }
         if (existingMetadata) {
             const meta = existingMetadata.customMetadata || {};
-            if (meta.recordId !== String(record.id) || meta.legacyId !== legacyId || meta.sourceFolder !== item.folderName || meta.archiveName !== archiveName) {
+            if (meta.recordId !== String(record.id) || meta.migrationIdentity !== migrationIdentity ||
+                meta.sourceFolder !== item.folderName || meta.archiveName !== archiveName) {
                 throw new Error('В целевом Storage-пути уже находится другой файл. Он не будет перезаписан.');
             }
         } else {
@@ -274,8 +280,8 @@
                 contentType: 'application/zip',
                 contentDisposition: makeContentDisposition(archiveName),
                 customMetadata: {
-                    recordId: String(record.id), legacyId: legacyId, sourceFolder: item.folderName,
-                    archiveName: archiveName, migrationVersion: '1'
+                    recordId: String(record.id), legacyId: legacyId, migrationIdentity: migrationIdentity,
+                    sourceFolder: item.folderName, archiveName: archiveName, migrationVersion: '2'
                 }
             });
         }
