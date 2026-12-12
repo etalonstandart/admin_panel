@@ -2376,7 +2376,7 @@
                     const duplicateIds = new Set();
                     snapshot.forEach(child => {
                         const value = child.val() || {};
-                        const id = String(value.legacyId || child.key || '').trim();
+                        const id = String(value.legacyId || '').trim();
                         if (!id) return;
                         if (existing.has(id)) duplicateIds.add(id); else existing.set(id, child.key);
                     });
