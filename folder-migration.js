@@ -320,8 +320,15 @@
                 const errorHtml = errors.map(entry => '<div style="padding:6px 8px;color:var(--danger-color);border-bottom:1px solid var(--border-color);"><b>' + escapeHTML(entry.folderName) + '</b> — ' + escapeHTML(entry.message) + '</div>').join('');
                 document.getElementById('legacyFolderIssuesList').insertAdjacentHTML('beforeend', '<div style="font-weight:700;color:var(--danger-color);margin-top:12px;">Ошибки переноса:</div>' + errorHtml);
             }
-            document.getElementById('legacyFolderStatus').textContent = (paused ? 'Перенос приостановлен. ' : 'Перенос завершён. ') + 'Успешно: ' + succeeded + ', ошибок: ' + failed + ', обработано: ' + done + ' из ' + ready.length + '.';
             renderAnalysis();
+            if (errors.length) {
+                const errorHtml = errors.map(entry => '<div style="padding:6px 8px;color:var(--danger-color);border-bottom:1px solid var(--border-color);"><b>' + escapeHTML(entry.folderName) + '</b> — ' + escapeHTML(entry.message) + '</div>').join('');
+                document.getElementById('legacyFolderIssuesList').insertAdjacentHTML('beforeend', '<div style="font-weight:700;color:var(--danger-color);margin-top:12px;">Ошибки переноса (эти папки можно повторить):</div>' + errorHtml);
+            }
+            document.getElementById('legacyFolderStatus').textContent =
+                (paused ? 'Перенос приостановлен. ' : 'Перенос завершён. ') +
+                'Успешно: ' + succeeded + ', ошибок: ' + failed + ', обработано: ' + done + ' из ' + ready.length + '.';
+            document.getElementById('legacyFolderStatus').style.color = failed ? 'var(--danger-color)' : 'var(--success-color)';
         }
     }
 
