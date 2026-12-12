@@ -2023,15 +2023,22 @@
         async function downloadReportZip(recordId, event) {
             if (event) event.stopPropagation();
             const button = event && event.currentTarget;
-            const record = dbList.find(item => item.id === recordId);
-            if (!record) return alert('Запись не найдена.');
-            if (!record.storagePath && !record.reportId) return alert('Для этой записи ещё не привязан ZIP-архив.');
             if (button) { button.disabled = true; button.textContent = 'Поиск…'; }
             try {
+                // Берём запись непосредственно из Realtime Database, а не из потенциально
+                // устаревшего массива dbList: имя архива должно соответствовать последней правке.
+                const freshSnapshot = await dbRef.child(recordId).once('value');
+                const record = freshSnapshot.val();
+                if (!record) throw new Error('Запись не найдена.');
+                record.id = recordId;
+                if (!record.storagePath && !record.reportId) {
+                    throw new Error('Для этой записи ещё не привязан ZIP-архив.');
+                }
+
                 let fileRef = null;
                 let fileMetadata = null;
                 if (record.storagePath) {
-                    const path = String(record.storagePath).replace(/^\/+/, '');
+                    const path = String(record.storagePath).replace(/^\\/+/, '');
                     if (!path.startsWith('reports/') || path.split('/').includes('..')) {
                         throw new Error('В записи указан недопустимый путь к ZIP.');
                     }
@@ -2054,20 +2061,28 @@
                         throw new Error('ZIP ещё не появился в Storage или для этой записи не создавался облачный архив.');
                     }
                 }
+
                 const computedName = buildArchiveDisplayName(record);
                 const storedName = record.archiveName || (fileMetadata && fileMetadata.customMetadata && fileMetadata.customMetadata.archiveName);
                 const fallbackName = (record.serial || record.reportId || record.id) + '_' + String(record.date || '').replace(/[^0-9.]/g, '_');
-                // Always derive the download name from the current edited record first.
-                // Storage metadata can lag behind if its update was denied or interrupted.
                 let filename = String(computedName || storedName || fallbackName || record.id).split(/[\\\\/]/).pop();
-                filename = filename.replace(/[<>:"|?*\\\\\r\n]/g, '_');
-                if (!/\\.zip$/i.test(filename)) filename += '.zip';
-                const asciiFilename = filename.replace(/[\r\n]/g, '_').replace(/["\\\\;]/g, '_').replace(/[^\x20-\x7E]/g, '_') || 'report.zip';
-                const encodedFilename = encodeURIComponent(filename).replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
-                const contentDisposition = 'attachment; filename="' + asciiFilename + '"; filename*=UTF-8\'\'' + encodedFilename;
+                filename = filename.replace(/[<>:"|?*\\\\\\r\\n]/g, '_');
+                // Проверяем окончание обычной строковой функцией: прежнее регулярное
+                // выражение было экранировано лишним обратным слешем и добавляло .zip повторно.
+                if (!filename.toLowerCase().endsWith('.zip')) filename += '.zip';
+
+                const contentDisposition = buildArchiveContentDisposition(filename);
                 if (fileMetadata.contentDisposition !== contentDisposition) {
                     fileMetadata = await fileRef.updateMetadata({ contentDisposition: contentDisposition });
                 }
+                // Сохраняем актуальное отображаемое имя в БД после успешного обновления метаданных.
+                await dbRef.child(recordId).update({
+                    archiveName: filename,
+                    archiveRenameStatus: 'synced',
+                    archiveRenamedAt: Date.now(),
+                    archiveRenameError: null
+                });
+
                 const link = document.createElement('a');
                 link.href = await fileRef.getDownloadURL();
                 link.download = filename;
@@ -2457,8 +2472,11 @@
                     batchUpdates[`${id}/${field}`] = value;
                     patch[field] = value;
                 });
-                if ((previous.serial !== undefined && previous.serial !== patch.serial && patch.serial !== undefined) ||
-                    (previous.date !== undefined && previous.date !== patch.date && patch.date !== undefined)) {
+                const serialChanged = Object.prototype.hasOwnProperty.call(patch, 'serial') &&
+                    String(previous.serial == null ? '' : previous.serial).trim() !== String(patch.serial == null ? '' : patch.serial).trim();
+                const dateChanged = Object.prototype.hasOwnProperty.call(patch, 'date') &&
+                    String(previous.date == null ? '' : previous.date).trim() !== String(patch.date == null ? '' : patch.date).trim();
+                if (serialChanged || dateChanged) {
                     archiveRenameJobs.push({ id, record: Object.assign({}, previous, patch) });
                 }
             });
