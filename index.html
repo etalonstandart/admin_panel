@@ -447,6 +447,18 @@
             table { font-size: 0.75rem; }
             .batch-header { flex-direction: column; align-items: flex-start; gap: 12px; }
         }
+    .installer-materials-summary-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+    .installer-materials-summary-card { border:1px solid var(--border-color); border-radius:12px; padding:12px; background:var(--bg-secondary,#f8fafc); }
+    .installer-materials-summary-card .value { font-size:1.45rem; font-weight:800; margin-top:3px; }
+    .installer-materials-table { width:100%; border-collapse:collapse; font-size:.9rem; }
+    .installer-materials-table th,.installer-materials-table td { padding:9px 10px; border-bottom:1px solid var(--border-color); text-align:left; }
+    .installer-materials-table th:last-child,.installer-materials-table td:last-child { text-align:right; white-space:nowrap; }
+    .installer-materials-negative { color:var(--danger-color); font-weight:800; }
+    .installer-materials-positive { color:var(--success-color); font-weight:800; }
+    .installer-materials-operation { border:1px solid var(--border-color); border-radius:10px; padding:10px 12px; margin-bottom:8px; }
+    .installer-materials-operation-head { display:flex; align-items:center; justify-content:space-between; gap:10px; font-weight:700; }
+    .installer-materials-operation-meta { color:var(--text-muted); font-size:.78rem; margin-top:5px; line-height:1.4; }
+    @media(max-width:520px) { .installer-materials-summary-grid { grid-template-columns:1fr 1fr; } .installer-materials-table th,.installer-materials-table td { padding:8px 6px; font-size:.82rem; } }
     </style>
 </head>
 <body>
@@ -917,6 +929,27 @@
         </div>
     </div>
 
+    <div class="modal-overlay" id="installerMaterialsModal">
+        <div class="modal" style="max-width:760px; width:calc(100% - 24px);">
+            <div class="modal-header">
+                <span id="installerMaterialsTitle">Материалы монтажника</span>
+                <button class="modal-close" onclick="closeModal('installerMaterialsModal')">&times;</button>
+            </div>
+            <div class="modal-body">
+                <div id="installerMaterialsSummary" style="margin-bottom:14px;"></div>
+                <div style="display:flex; gap:8px; margin-bottom:14px;">
+                    <button type="button" class="btn btn-primary btn-small" id="installerMaterialsBalancesTab" onclick="setInstallerMaterialsTab('balances')">Остатки</button>
+                    <button type="button" class="btn btn-outline btn-small" id="installerMaterialsHistoryTab" onclick="setInstallerMaterialsTab('history')">История операций</button>
+                </div>
+                <div id="installerMaterialsContent"></div>
+                <div id="installerMaterialsUpdated" style="font-size:.78rem;color:var(--text-muted);margin-top:12px;"></div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-primary" onclick="closeModal('installerMaterialsModal')">Закрыть</button>
+            </div>
+        </div>
+    </div>
+
     <div class="modal-overlay" id="importModal">
         <div class="modal" style="max-width: 800px;">
             <div class="modal-header"><span>Импорт из текста</span><button class="modal-close" onclick="closeModal('importModal')">&times;</button></div>
@@ -1082,6 +1115,11 @@
         const storage = firebase.storage();
         const dbRef = database.ref('bot_installations');
         const invV2Ref = database.ref('bot_inventory_batches');
+        const inventoryOpsRef = database.ref('inventory_operations');
+        let inventoryOperationsData = [];
+        let currentInstallerMaterialsName = '';
+        let currentInstallerMaterialsTab = 'balances';
+
         const connectedRef = database.ref('.info/connected');
 
         let dbList = [];
@@ -1673,6 +1711,89 @@
             openModal('detailsModal');
         }
 
+
+        function calculateInstallerMaterialBalances(operations) {
+            const balances = {};
+            (operations || []).forEach(op => {
+                if (!op || !Array.isArray(op.items)) return;
+                const sign = (op.type === 'receive' || op.type === 'transfer_in') ? 1 :
+                    (op.type === 'install' || op.type === 'transfer_out' || op.type === 'return' || op.type === 'reset') ? -1 : 0;
+                op.items.forEach(item => {
+                    if (!item || !item.model) return;
+                    const model = String(item.model).trim();
+                    if (!model) return;
+                    balances[model] = (balances[model] || 0) + sign * (Number(item.qty) || 0);
+                });
+            });
+            return balances;
+        }
+
+        function setInstallerMaterialsTab(tab) {
+            currentInstallerMaterialsTab = tab === 'history' ? 'history' : 'balances';
+            renderInstallerMaterialsModal();
+        }
+
+        function showInstallerMaterials(installerName) {
+            currentInstallerMaterialsName = installerName;
+            currentInstallerMaterialsTab = 'balances';
+            renderInstallerMaterialsModal();
+            openModal('installerMaterialsModal');
+        }
+
+        function renderInstallerMaterialsModal() {
+            const name = currentInstallerMaterialsName;
+            const operations = inventoryOperationsData
+                .filter(op => String(op.installer || '').trim() === name)
+                .sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0));
+            const balances = calculateInstallerMaterialBalances(operations);
+            const models = Object.keys(balances).sort((a, b) => a.localeCompare(b, 'ru'));
+            const counterTotal = models.filter(model => !/^кмч/i.test(model)).reduce((sum, model) => sum + balances[model], 0);
+            const kmchTotal = models.filter(model => /^кмч/i.test(model)).reduce((sum, model) => sum + balances[model], 0);
+
+            document.getElementById('installerMaterialsTitle').textContent = 'Материалы: ' + name;
+            document.getElementById('installerMaterialsSummary').innerHTML =
+                '<div class="installer-materials-summary-grid">' +
+                '<div class="installer-materials-summary-card"><div style="color:var(--text-secondary);font-size:.82rem;font-weight:600;">Счётчики</div><div class="value ' + (counterTotal < 0 ? 'installer-materials-negative' : '') + '">' + counterTotal + ' шт.</div></div>' +
+                '<div class="installer-materials-summary-card"><div style="color:var(--text-secondary);font-size:.82rem;font-weight:600;">КМЧ</div><div class="value ' + (kmchTotal < 0 ? 'installer-materials-negative' : '') + '">' + kmchTotal + ' шт.</div></div>' +
+                '</div>';
+
+            const balancesTab = document.getElementById('installerMaterialsBalancesTab');
+            const historyTab = document.getElementById('installerMaterialsHistoryTab');
+            balancesTab.className = 'btn btn-small ' + (currentInstallerMaterialsTab === 'balances' ? 'btn-primary' : 'btn-outline');
+            historyTab.className = 'btn btn-small ' + (currentInstallerMaterialsTab === 'history' ? 'btn-primary' : 'btn-outline');
+
+            const content = document.getElementById('installerMaterialsContent');
+            if (currentInstallerMaterialsTab === 'balances') {
+                if (!models.length) {
+                    content.innerHTML = '<div style="text-align:center;color:var(--text-muted);padding:24px 12px;">Операций с материалами пока нет.</div>';
+                } else {
+                    const counters = models.filter(model => !/^кмч/i.test(model));
+                    const kmch = models.filter(model => /^кмч/i.test(model));
+                    const renderRows = (title, list) => {
+                        if (!list.length) return '';
+                        return '<h4 style="margin:14px 0 7px;">' + title + '</h4><table class="installer-materials-table"><thead><tr><th>Модель</th><th>Остаток</th></tr></thead><tbody>' +
+                            list.map(model => '<tr><td>' + escapeHTML(model) + '</td><td class="' + (balances[model] < 0 ? 'installer-materials-negative' : balances[model] > 0 ? 'installer-materials-positive' : '') + '">' + (balances[model] > 0 ? '+' : '') + balances[model] + ' шт.</td></tr>').join('') +
+                            '</tbody></table>';
+                    };
+                    content.innerHTML = renderRows('Счётчики', counters) + renderRows('КМЧ', kmch);
+                }
+            } else {
+                if (!operations.length) {
+                    content.innerHTML = '<div style="text-align:center;color:var(--text-muted);padding:24px 12px;">История операций пуста.</div>';
+                } else {
+                    const labels = { receive:'Получено', install:'Установлено', transfer_out:'Передано', transfer_in:'Получено от коллеги', return:'Возврат на склад', reset:'Обнуление' };
+                    content.innerHTML = operations.map(op => {
+                        const dt = op.timestamp ? new Date(Number(op.timestamp)).toLocaleString('ru-RU', {day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}) : 'Дата не указана';
+                        const items = (Array.isArray(op.items) ? op.items : []).map(item => escapeHTML(item.model || 'Материал') + ' × ' + (Number(item.qty) || 0)).join(', ');
+                        const extra = [op.targetInstaller ? (op.type === 'transfer_out' ? 'Кому: ' : 'От кого: ') + op.targetInstaller : '', op.comment || ''].filter(Boolean).join(' · ');
+                        const deltaSign = (op.type === 'receive' || op.type === 'transfer_in') ? '+' : (op.type === 'install' || op.type === 'transfer_out' || op.type === 'return' || op.type === 'reset') ? '−' : '';
+                        return '<div class="installer-materials-operation"><div class="installer-materials-operation-head"><span>' + (labels[op.type] || escapeHTML(op.type || 'Операция')) + '</span><span>' + deltaSign + '</span></div><div style="margin-top:5px;">' + items + '</div><div class="installer-materials-operation-meta">' + dt + (extra ? ' · ' + escapeHTML(extra) : '') + '</div></div>';
+                    }).join('');
+                }
+            }
+            document.getElementById('installerMaterialsUpdated').textContent = 'Данные обновляются автоматически из Firebase. Операции, ещё не синхронизированные с устройством монтажника, здесь не отображаются.';
+        }
+
         function renderSummary() {
             const activeRecords = getActiveRecords();
             const tbody = document.getElementById('summaryTableBody');
@@ -1703,6 +1824,7 @@
                     <td class="text-center"><b style="color:var(--accent-blue); font-size:1.1rem;">${stats[inst].count}</b></td>
                     <td class="text-right">
                         <button class="btn btn-outline btn-small" onclick="showDetails('${escapeHTML(inst)}')">Детализация</button>
+                        <button class="btn btn-primary btn-small" onclick="showInstallerMaterials('${escapeHTML(inst)}')">📦 Материалы</button>
                         <button class="btn btn-outline btn-small" onclick="editInstaller('${escapeHTML(inst)}')">Правка</button>
                     </td>
                 </tr>`;
@@ -2862,6 +2984,20 @@
             document.getElementById('loadingOverlay').style.display = 'flex';
             document.getElementById('loadingOverlay').innerHTML = '<div>Загрузка данных из stm-pwa...</div>';
 
+            inventoryOpsRef.on('value', snap => {
+                inventoryOperationsData = [];
+                snap.forEach(child => {
+                    const value = child.val();
+                    if (value) inventoryOperationsData.push(Object.assign({}, value, { _key: child.key }));
+                });
+                if (document.getElementById('installerMaterialsModal').classList.contains('active')) {
+                    renderInstallerMaterialsModal();
+                }
+            }, err => {
+                console.error('STM Admin: installer materials read error:', err);
+                document.getElementById('installerMaterialsContent').innerHTML = '<div style="color:var(--danger-color);padding:14px;">Не удалось загрузить операции с материалами: ' + escapeHTML(err.message || 'нет доступа') + '</div>';
+            });
+
             invV2Ref.on('value', snap => {
                 inventoryV2Data = snap.exists() ? (snap.val() || {}) : {};
                 if (!isInlineEditing) renderInventory();
@@ -2889,6 +3025,8 @@
             if (!adminListenersAttached) return;
             dbRef.off('value');
             invV2Ref.off('value');
+            inventoryOpsRef.off('value');
+            inventoryOperationsData = [];
             connectedRef.off('value');
             adminListenersAttached = false;
             dbList = [];
